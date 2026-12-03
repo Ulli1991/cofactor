@@ -1,11 +1,13 @@
-"""cofactor: copy real GIZMO code into a harness, verbatim, by text markers, and fail loudly when the source moved.
+"""Controlled extraction of C/C++ source blocks for Enzyme harnesses.
 
-Rules (every one is an error, exit 3):
-- a start marker must occur exactly once in its search range, a stop marker at least once after it;
-- a function ends at its matching closing brace (strings, chars and comments skipped), not at the first '}' in column 0;
-- preprocessor repairs (#endif dropped / #if closed) must equal what the spec declares;
-- every extracted block is hashed into EXTRACTED.txt; if the target keeps a manifest (manifest_<config>.txt) and a hash differs,
-  the run stops with "target changed" unless --accept is given (then the manifest is rewritten and the change logged).
+Every rule fails loudly (ExtractError, exit code 3) rather than guessing:
+  - every start marker (and start_after scope) must match ONCE in its search range;
+  - preprocessor directives (#if/#endif/#else/#elif) unbalanced by slicing at the ends are repaired ONLY if declared
+    (expect_dropped / expect_closed), and unmatched #else/#elif at depth 0 always fail;
+  - function() supports single- or multi-line C/C++20/Kokkos signatures and tracks brace depth across multi-line
+    comments, raw strings, and C++14 digit separators;
+  - variant() requires each replaced substring to occur ONCE in the block;
+  - finish() writes sha256 per block and refuses any change until --accept is passed.
 """
 import hashlib
 import re
@@ -17,35 +19,71 @@ class ExtractError(Exception):
     pass
 
 
-def brace_depth_change(lines):
-    """net { minus } over the lines, skipping // and /* */ comments, string and char literals"""
-    depth, in_c = 0, False
-    for l in lines:
+_PP_RE = re.compile(r"^\s*#\s*(ifdef|ifndef|if|endif|else|elif)\b")
+
+
+def _iter_code_braces(lines):
+    """Yield (line_idx, '{' or '}') over `lines`, skipping //, multi-line /* */, strings, raw strings, char literals,
+    and C++14 digit separators (1'000'000)."""
+    in_c = False
+    raw_delim = None
+    for li, l in enumerate(lines):
         i, n = 0, len(l)
         while i < n:
-            c = l[i]
+            if raw_delim is not None:
+                end_tok = ")" + raw_delim + '"'
+                pos = l.find(end_tok, i)
+                if pos < 0:
+                    break
+                raw_delim = None
+                i = pos + len(end_tok)
+                continue
             if in_c:
-                if l.startswith("*/", i):
-                    in_c, i = False, i + 2
-                    continue
-                i += 1
+                pos = l.find("*/", i)
+                if pos < 0:
+                    break
+                in_c = False
+                i = pos + 2
                 continue
             if l.startswith("//", i):
                 break
             if l.startswith("/*", i):
-                in_c, i = True, i + 2
+                in_c = True
+                i += 2
                 continue
-            if c in "\"'":
-                q, i = c, i + 1
-                while i < n and l[i] != q:
+            c = l[i]
+            if c == "R" and i + 1 < n and l[i + 1] == '"':
+                p = l.find("(", i + 2)
+                if p >= 0:
+                    raw_delim = l[i + 2 : p]
+                    i = p + 1
+                    continue
+            if c == '"':
+                i += 1
+                while i < n and l[i] != '"':
                     i += 2 if l[i] == "\\" else 1
                 i += 1
                 continue
-            if c == "{":
-                depth += 1
-            elif c == "}":
-                depth -= 1
+            if c == "'":
+                # C++14 digit separator: e.g. 1'000'000 or 0xFF'FF (preceded and followed by alnum)
+                if i > 0 and i + 1 < n and (l[i - 1].isalnum() or l[i - 1] == "_") and l[i + 1].isalnum():
+                    i += 1
+                    continue
+                i += 1
+                while i < n and l[i] != "'":
+                    i += 2 if l[i] == "\\" else 1
+                i += 1
+                continue
+            if c == "{" or c == "}":
+                yield li, c
             i += 1
+
+
+def brace_depth_change(lines):
+    """Net `{` minus `}` over `lines`, preserving multi-line comment and raw-string state across lines."""
+    depth = 0
+    for _, ch in _iter_code_braces(lines):
+        depth += 1 if ch == "{" else -1
     return depth
 
 
@@ -72,14 +110,19 @@ class Extractor:
     def _balance(self, L, expect_dropped, expect_closed, where):
         out, depth, dropped = [], 0, 0
         for l in L:
-            s = l.strip()
-            if s.startswith("#if"):
-                depth += 1
-            elif s.startswith("#endif"):
-                if depth == 0:
-                    dropped += 1
-                    continue
-                depth -= 1
+            m = _PP_RE.match(l)
+            if m:
+                kw = m.group(1)
+                if kw in ("if", "ifdef", "ifndef"):
+                    depth += 1
+                elif kw in ("else", "elif"):
+                    if depth == 0:
+                        raise ExtractError(f"{where}: unmatched #{kw} at top preprocessor depth")
+                elif kw == "endif":
+                    if depth == 0:
+                        dropped += 1
+                        continue
+                    depth -= 1
             out.append(l)
         if (dropped, depth) != (expect_dropped, expect_closed):
             raise ExtractError(f"{where}: preprocessor repair dropped {dropped} #endif / closed {depth} #if; "
@@ -112,31 +155,59 @@ class Extractor:
             text = text.rsplit(cut_last, 1)[0]
         self._emit(name, where, prefix + text + suffix)
 
-    def function(self, rel, sig_regex, newsig, nth=0):
-        """a top-level function: signature line replaced by newsig, body verbatim to its matching brace; returns the text"""
+    def function(self, rel, sig_regex, newsig, nth=0, max_sig_lines=16):
+        """Extract a function or method: signature (up to opening `{`) replaced by newsig, body verbatim to matching `}`."""
         L = self._lines(rel)
         hits = [i for i, l in enumerate(L) if re.match(sig_regex, l)]
         if nth >= len(hits):
             raise ExtractError(f"{rel}: signature {sig_regex!r}: {len(hits)} matches, need index {nth}")
         a = hits[nth]
-        open_on_sig = brace_depth_change([L[a]]) > 0
-        if not open_on_sig and not L[a + 1].lstrip().startswith("{"):
-            raise ExtractError(f"{rel}:{a + 1}: signature not followed by its body")
-        depth, b = 0, None
-        for i in range(a, len(L)):
-            depth += brace_depth_change([L[i]])
-            if i > a and depth == 0:
-                b = i
+
+        depth = 0
+        first_open_rel = None
+        end_rel = None
+        for rel_i, ch in _iter_code_braces(L[a:]):
+            if first_open_rel is None:
+                if ch != "{" or rel_i >= max_sig_lines:
+                    raise ExtractError(f"{rel}:{a + 1}: signature not followed by its body")
+                # Ensure lines between signature start and opening `{` are signature continuation (no `;`)
+                pre = "\n".join(L[a : a + rel_i])
+                if ";" in pre:
+                    raise ExtractError(f"{rel}:{a + 1}: declaration ended with ';' before body '{{'")
+                first_open_rel = rel_i
+            depth += 1 if ch == "{" else -1
+            if depth == 0:
+                end_rel = rel_i
                 break
-        if b is None:
+
+        if first_open_rel is None:
+            raise ExtractError(f"{rel}:{a + 1}: signature not followed by its body")
+        if end_rel is None:
             raise ExtractError(f"{rel}:{a + 1}: no matching closing brace for {sig_regex!r}")
-        body = L[a + 1:b + 1]
-        if "{arg}" in newsig:  # keep the original name of the single int argument
-            m = re.search(r"\(int (\w+)\)", L[a])
+
+        b = a + end_rel
+        sig_end = a + first_open_rel
+        sig_text = " ".join(x.strip() for x in L[a : sig_end + 1])
+        if "{arg}" in newsig:
+            m = re.search(r"\(\s*int\s+(\w+)\s*\)", sig_text)
             if m is None:
                 raise ExtractError(f"{rel}:{a + 1}: newsig uses {{arg}} but the signature has no single int argument")
             newsig = newsig.replace("{arg}", m.group(1))
-        return f"{rel}:{a + 1}-{b + 1}", newsig + (" {" if open_on_sig else "") + "\n" + "\n".join(body) + "\n"
+
+        # Preserve anything after the first `{` on the opening-brace line
+        open_line = L[sig_end]
+        open_idx = open_line.find("{")
+        same_line_after_open = open_line[open_idx + 1 :]
+        if first_open_rel == 0 or open_line[:open_idx].strip():
+            # `{` sat on the last signature line itself
+            head = newsig + " {" + same_line_after_open
+            body = L[sig_end + 1 : b + 1]
+        else:
+            # `{` sat on its own line (`{\n`)
+            head = newsig
+            body = L[sig_end : b + 1]
+
+        return f"{rel}:{a + 1}-{b + 1}", head + ("\n" + "\n".join(body) if body else "") + "\n"
 
     def functions(self, name, items):
         """several function() results into one file; items: (rel, sig_regex, newsig[, nth]) or literal str lines"""

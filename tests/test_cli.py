@@ -33,10 +33,15 @@ class TestConfigDefines(unittest.TestCase):
     def test_config_sh_lines(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "Config.sh"
-            p.write_text("MAGNETIC\n# comment line\nEOS_GAMMA=(5.0/3.0)   % trailing comment\n\nKERNEL_FUNCTION=9 # x\n  HYDRO_MESHLESS_FINITE_MASS\n")
-            self.assertEqual(cli.config_defines(p), ["MAGNETIC", "EOS_GAMMA=(5.0/3.0)", "KERNEL_FUNCTION=9", "HYDRO_MESHLESS_FINITE_MASS"])
+            p.write_text("MAGNETIC\n# comment line\nEOS_GAMMA=(5.0/3.0)   % trailing comment\nGALSF_SFR_CRITERION = (64) # spaced eq\n\nKERNEL_FUNCTION=9 # x\n  HYDRO_MESHLESS_FINITE_MASS\n")
+            self.assertEqual(cli.config_defines(p), ["MAGNETIC", "EOS_GAMMA=(5.0/3.0)", "GALSF_SFR_CRITERION=(64)", "KERNEL_FUNCTION=9", "HYDRO_MESHLESS_FINITE_MASS"])
             with self.assertRaises(cli.Fail):
                 cli.config_defines(Path(d) / "missing.sh")
+
+    def test_enzyme_failure_classifier(self):
+        self.assertTrue(cli.is_enzyme_compile_error("Assertion failed in GradientUtils::unwrapM"))
+        self.assertTrue(cli.is_enzyme_compile_error("Enzyme: attempting to differentiate function without definition"))
+        self.assertFalse(cli.is_enzyme_compile_error("harness.cc:42:5: error: use of undeclared identifier 'foo'"))
 
 
 class Project(unittest.TestCase):

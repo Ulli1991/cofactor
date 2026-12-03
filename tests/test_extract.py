@@ -125,6 +125,44 @@ class TestFunctions(Base):
         t = self.out("m.h")
         self.assertTrue(t.startswith("#ifdef X") and "#endif" in t)
 
+    def test_multiline_comments_digit_separators_and_multiline_sig(self):
+        tricky = (
+            "template <typename Spec>\n"
+            "KOKKOS_INLINE_FUNCTION double pair_eval(\n"
+            "    int idx)\n"
+            "{\n"
+            "    /* multi-line comment opening brace {\n"
+            "       and unbalanced { 'quote' on next line */\n"
+            "    long n = 1'000'000;\n"
+            '    const char *raw = R"delim({ not a brace } " )delim";\n'
+            "    return (double)(n + idx + (raw != nullptr));\n"
+            "}\n"
+            "int trailing(void) { return 0; }\n"
+        )
+        (self.root / "src" / "tricky.cc").write_text(tricky)
+        self.X.functions("tricky.h", [("tricky.cc", r"^KOKKOS_INLINE_FUNCTION double pair_eval\(", "static double H_pair_eval(int {arg})")])
+        t = self.out("tricky.h")
+        self.assertIn("static double H_pair_eval(int idx)", t)
+        self.assertIn("1'000'000", t)
+        self.assertNotIn("int trailing", t)
+
+    def test_indented_preprocessor_and_stray_else(self):
+        pp = (
+            "/* start */\n"
+            "#  ifdef FEATURE_A\n"
+            "int x = 1;\n"
+            "/* mid */\n"
+            "#else\n"
+            "int x = 2;\n"
+            "#  endif\n"
+            "/* stop */\n"
+        )
+        (self.root / "src" / "pp.c").write_text(pp)
+        self.X.block("pp_ok.h", "pp.c", "/* start */", "/* mid */", expect_closed=1)
+        self.assertTrue(self.out("pp_ok.h").rstrip().endswith("#endif"))
+        with self.assertRaises(extract.ExtractError):
+            self.X.block("pp_bad_else.h", "pp.c", "/* mid */", "/* stop */", expect_dropped=1)
+
 
 class TestVariantAndManifest(Base):
     def test_variant_ok(self):

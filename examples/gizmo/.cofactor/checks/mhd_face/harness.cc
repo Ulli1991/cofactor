@@ -306,17 +306,17 @@ static double gmax(const double *a, int n) { double m = 0; for(int q = 0; q < n;
 int main(int argc, char **argv)
 {
     MPI_Init(&argc, &argv);
-    if(argc < 3) {printf("usage: face_harness <face_dump.bin> <cfg> [show N]\n"); return 1;}
+    if(argc < 3) {printf("usage: face_harness <face_dump.bin> <cfg> [show N]\n"); return 4;}
     g_cfg = argv[2];
-    if(!getenv("COFACTOR_BARS") || !load_bars(getenv("COFACTOR_BARS"), g_cfg)) {printf("cofactor: set COFACTOR_BARS to the bar file\n"); return 1;}
+    if(!getenv("COFACTOR_BARS") || !load_bars(getenv("COFACTOR_BARS"), g_cfg)) {printf("cofactor: set COFACTOR_BARS to the bar file\n"); return 4;}
     int show = (argc > 4) ? atoi(argv[4]) : -1;
-    FILE *f = fopen(argv[1], "rb"); if(!f) {printf("no dump\n"); return 1;}
-    int sz[10]; if(fread(sz, sizeof(sz), 1, f) != 1) {return 1;}
+    FILE *f = fopen(argv[1], "rb"); if(!f) {printf("no dump\n"); return 4;}
+    int sz[10]; if(fread(sz, sizeof(sz), 1, f) != 1) {return 4;}
     int mine[10] = {0x475a4644, (int)sizeof(LIn), (int)sizeof(PD), (int)sizeof(CD), (int)sizeof(LOut), (int)sizeof(struct Conserved_var_Riemann),
                     (int)sizeof(struct Riemann_outputs), (int)sizeof(struct Input_vec_Riemann), (int)sizeof(struct kernel_hydra), (int)sizeof(All)};
-    for(int q = 0; q < 10; q++) {if(sz[q] != mine[q]) {printf("layout mismatch at %d: dump %d harness %d\n", q, sz[q], mine[q]); return 2;}}
-    if(fread(&All, sizeof(All), 1, f) != 1) {return 1;}
-    double g4[4]; if(fread(g4, sizeof(g4), 1, f) != 1) {return 1;}
+    for(int q = 0; q < 10; q++) {if(sz[q] != mine[q]) {printf("layout mismatch at %d: dump %d harness %d\n", q, sz[q], mine[q]); return 4;}}
+    if(fread(&All, sizeof(All), 1, f) != 1) {return 4;}
+    double g4[4]; if(fread(g4, sizeof(g4), 1, f) != 1) {return 4;}
     fac_mu = g4[0]; fac_magnetic_pressure = g4[1]; boxSize = g4[2]; boxHalf = g4[3];
     printf("layout ok; cf_atime=%g a2inv=%g a3inv=%g comoving=%d\n", All.cf_atime, All.cf_a2inv, All.cf_a3inv, All.ComovingIntegrationOn);
     static Rec r; long nf = 0;

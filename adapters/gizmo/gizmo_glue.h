@@ -10,9 +10,9 @@ static int g_warn_hits = 0, g_abort_hits = 0;
 #undef fflush
 #define fflush(x) (g_warn_hits++, 0) /* GIZMO calls fflush only after printing an error/warning */
 #undef PRINT_WARNING
-#define PRINT_WARNING(...) {g_warn_hits++;}
+#define PRINT_WARNING(...) do { g_warn_hits++; } while(0)
 #undef endrun
-#define endrun(x) {g_abort_hits++;}
+#define endrun(x) do { g_abort_hits++; } while(0)
 
 #include "cofactor_enzyme.h"
 /* globals and library calls without derivatives */

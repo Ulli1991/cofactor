@@ -57,6 +57,12 @@ int main()
 
     double a[2] = {1, NAN}, c[2] = {1, 2};
     expect("relerr propagates NaN", std::isnan(relerr(a, c, 2)) ? 1 : 0, 1);
+    double inf_a[2] = {100.0, INFINITY}, inf_b[2] = {1.0, INFINITY}, scale_s[2] = {1.0, 1.0};
+    expect("relerr rejects Inf instead of returning 0", std::isnan(relerr(inf_a, inf_b, 2)) ? 1 : 0, 1);
+    expect("relerr_s rejects Inf instead of returning 0", std::isnan(relerr_s(inf_a, inf_b, scale_s, 2)) ? 1 : 0, 1);
+    reset(); b = bars_file("info: note line that is not a bar\n1e-12bad malformed number\n1e-12 (1)\n");
+    load_bars(b.c_str(), "cfg");
+    expect("load_bars ignores non-numeric info/malformed lines", (int)g_bars.size(), 1);
     double d[2] = {1, 2.000002};
     expect("relerr value", std::fabs(relerr(d, c, 2) - 1e-6) < 1e-12 ? 1 : 0, 1);
 

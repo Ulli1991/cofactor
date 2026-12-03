@@ -1,0 +1,5 @@
+# Pass thresholds fixed before running: round-off on double-precision identities.
+1e-14 0 finite primal step
+1e-14 (a) conservative force: a(r) = -dPhi/dr (Enzyme)
+1e-14 (b) symplectic Jacobian: M^T J M = J (Enzyme 6x6 phase-space map)
+1e-15 (c) Galilean boost invariance: da/du = 0 (Enzyme)

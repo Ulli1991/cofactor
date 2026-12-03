@@ -74,7 +74,7 @@ def load_site():
     for c in cands:
         if c and Path(c).is_file():
             S = ini(c)
-            S.path = Path(c)
+            S.path = Path(c).resolve()
             return S
     raise Fail("no site configuration: copy site.example.ini to ~/.config/cofactor/site.ini (or <cofactor>/site.ini, "
                "or set COFACTOR_SITE) and edit it")
@@ -276,11 +276,39 @@ def config_defines(path):
     if not p.is_file():
         raise Fail(f"defines_from: {p} not found", 4)
     out = []
-    for l in p.read_text().split("\n"):
-        l = re.split(r"[#%]", l, 1)[0].strip()
-        if l:
+    for raw in p.read_text().split("\n"):
+        l = re.split(r"[#%]", raw, 1)[0].strip()
+        if not l:
+            continue
+        m = re.match(r"^(?:export\s+)?([A-Za-z_]\w*)(?:\s*=\s*(.+))?$", l)
+        if m:
+            out.append(f"{m.group(1)}={m.group(2).strip()}" if m.group(2) is not None else m.group(1))
+        else:
             out.append(l.split()[0])
     return out
+
+
+_ENZYME_ERR_HINTS = (
+    "Enzyme", "ClangEnzyme", "LLVMEnzyme", "GradientUtils", "TypeAnalysis",
+    "attempting to differentiate", "No create nofree", "cannot find shadow",
+)
+
+
+def is_enzyme_compile_error(log_text):
+    """Return True only when compile.log points to an Enzyme plugin / AD failure rather than broken C++ syntax."""
+    return any(tok in log_text for tok in _ENZYME_ERR_HINTS)
+
+
+def enzyme_plugin_flags(S, plugin_path):
+    """Support explicit toolchain.enzyme_flags or auto-select -fplugin / -fpass-plugin for ClangEnzyme vs LLVMEnzyme."""
+    custom = S.get("toolchain", "enzyme_flags", fallback="").strip()
+    if custom:
+        return custom.replace("{plugin}", shlex.quote(str(plugin_path)))
+    qp = shlex.quote(str(plugin_path))
+    name = Path(plugin_path).name
+    if name.startswith("LLVMEnzyme"):
+        return f"-fpass-plugin={qp}"
+    return f"-fplugin={qp}"
 
 
 def do_harness(S, T, cfg, src, accept=False):
@@ -295,15 +323,26 @@ def do_harness(S, T, cfg, src, accept=False):
     defs = " ".join(shlex.quote(f"-D{d}") for d in dl)
     flags = subst(tval(T, cfg, "harness_flags"), ctx, f"{T.name} harness_flags")
     opt = tval(T, cfg, "harness_optimize", "-O2")
-    base = (f"{ctx['clang']} -std={tval(T, cfg, 'std', 'c++14')} {opt} -ffp-contract=off -fplugin={ctx['plugin']} "
+    pflags = enzyme_plugin_flags(S, ctx["plugin"])
+    sysroot_flag = ""
+    if sys.platform == "darwin" and "-isysroot" not in flags:
+        sr = subprocess.run(["xcrun", "--show-sdk-path"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True)
+        if sr.returncode == 0 and sr.stdout.strip():
+            sysroot_flag = f"-isysroot {shlex.quote(sr.stdout.strip())} "
+    base = (f"{ctx['clang']} -std={tval(T, cfg, 'std', 'c++14')} {opt} -ffp-contract=off {sysroot_flag}{pflags} "
             f"-mllvm -enzyme-loose-types=1 -mllvm -enzyme-globals-default-inactive=1 "
             f"-Wno-unused-variable -Wno-unused-but-set-variable -Wno-unknown-pragmas -Wno-deprecated-declarations "
-            f"{defs} -I{W / 'gen'} -I{ROOT / 'lib'} -I{T.dir} {T.dir / tval(T, cfg, 'harness', 'harness.cc')} "
-            f"{flags} -o {W / 'harness_bin'}")
+            f"{defs} -I{shlex.quote(str(W / 'gen'))} -I{shlex.quote(str(ROOT / 'lib'))} -I{shlex.quote(str(T.dir))} "
+            f"{shlex.quote(str(T.dir / tval(T, cfg, 'harness', 'harness.cc')))} "
+            f"{flags} -o {shlex.quote(str(W / 'harness_bin'))}")
     rc = sh(S, base, W / "compile.log", timeout=1800, harness=True)
     fwd = False
     if rc:
-        print(f"compile {cfg}: full build failed (exit {rc}, {W / 'compile.log'}); retrying forward-only: reverse rows will be REVERSE SKIPPED")
+        log_txt = (W / "compile.log").read_text(errors="replace") if (W / "compile.log").is_file() else ""
+        if not is_enzyme_compile_error(log_txt) and tval(T, cfg, "allow_fwd_fallback", "enzyme") != "always":
+            print(tail(W / "compile.log", 15))
+            raise Fail(f"harness compile of {cfg} failed (C++/toolchain error, not Enzyme reverse-mode; see {W / 'compile.log'})", 4)
+        print(f"compile {cfg}: Enzyme reverse-mode failed (exit {rc}, {W / 'compile.log'}); retrying forward-only: reverse rows will be REVERSE SKIPPED")
         rc = sh(S, base + " -DFWD_ONLY", W / "compile_fwd.log", timeout=1800, harness=True)
         fwd = True
         if rc:
@@ -311,9 +350,12 @@ def do_harness(S, T, cfg, src, accept=False):
             raise Fail(f"harness compile of {cfg} failed", 4)
     args = subst(tval(T, cfg, "harness_args", "{cfg}"), ctx, f"{T.name} harness_args")
     bars = T.dir / tval(T, cfg, "bars", "bars.txt")
-    rc = sh(S, f"COFACTOR_BARS={bars} {W / 'harness_bin'} {args}", W / "results.txt",
+    rc = sh(S, f"COFACTOR_BARS={shlex.quote(str(bars))} {shlex.quote(str(W / 'harness_bin'))} {args}", W / "results.txt",
             timeout=int(tval(T, cfg, "harness_timeout", "3600")), harness=True)
-    res = Path(W / "results.txt").read_text().split("\n")
+    res_text = Path(W / "results.txt").read_text(errors="replace")
+    if rc == 2 and "REVERSE SKIPPED:" not in res_text:
+        rc = 4  # never allow an unexpected exit 2 (e.g. setup/dump failure) to impersonate FWD_ONLY INCOMPLETE
+    res = res_text.split("\n")
     summ = [l for l in res if l.startswith("cofactor ") or "| FAIL" in l or "BAR WITHOUT ROW" in l]
     print("\n".join(summ) if summ else tail(W / "results.txt"))
     print(f"harness {cfg}: {WORD.get(rc, f'exit {rc}')}{' (forward-only build)' if fwd else ''}, results {W / 'results.txt'}")
@@ -351,7 +393,7 @@ def job_banner(commit, dirty, frozen):
 def do_submit(S, T, cfgs, src, accept=False):
     base = Path(os.path.expandvars(S.get("paths", "work"))) / T.name
     base.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime("%Y%m%d_%H%M%S")
+    stamp = f"{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
     # the job runs frozen copies: later edits of cofactor or of the project's .cofactor/ cannot reach a queued job
     frozen = base / f"cofactor_{stamp}"
     shutil.copytree(ROOT, frozen, ignore=shutil.ignore_patterns(".git", "__pycache__", "site.ini"))
@@ -374,7 +416,7 @@ def do_submit(S, T, cfgs, src, accept=False):
     dirty = subprocess.run(["git", "-C", str(ROOT), "status", "--short"], stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
     job.write_text(f"#!/bin/bash\n#SBATCH -J cof_{T.name.replace('/', '_')}\n#SBATCH -o {base}/job_{stamp}_%j.out\n{hdr}\n"
                    f"{job_banner(commit, bool(dirty), frozen)}\n"
-                   f"export COFACTOR_SITE={S.path}\n{' '.join(shlex.quote(x) for x in cmd)}\n")
+                   f"export COFACTOR_SITE={shlex.quote(str(S.path))}\n{' '.join(shlex.quote(x) for x in cmd)}\n")
     r = subprocess.run(S.get("batch", "submit", fallback="sbatch").split() + [str(job)], stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, universal_newlines=True)
     print(r.stdout.strip())

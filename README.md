@@ -42,16 +42,32 @@ my_code/
         bars.txt                pass thresholds, fixed before the first run
 ```
 
-## Quick start
+## Quick start & walkthrough: catching a subtle non-symplectic integrator bug
+
 ```
 export PATH=<cofactor>/bin:$PATH
 cp <cofactor>/site.example.ini ~/.config/cofactor/site.ini   # machine: clang + Enzyme plugin, modules, batch system
 cofactor check-env
-cd <cofactor>/examples/c_cooling && cofactor run cooling     # or 'cofactor submit cooling' on a cluster
+cofactor run examples/kepler_symplectic/symplectic           # or 'cofactor submit ...' on a cluster
 ```
-Expected: `clean` PASS, `planted_bug` FAIL (the example plants a wrong derivative to show it is caught).
 
-For your code: `cofactor init` at the project root, `cofactor new <check>`, edit the four files, `cofactor run <check>`.
+In [`examples/kepler_symplectic/integrator.h`](examples/kepler_symplectic/integrator.h), a softened 2-body kick-drift-kick (`kdk_step`) routine claims three exact discretisation identities:
+1. **Conservative force:** $\mathbf{a}(\mathbf{r}) = -\nabla \Phi(\mathbf{r})$ for Plummer-softened gravity.
+2. **Symplectic phase-space map:** $M^T J M = J$ to round-off, where $M = \partial(\mathbf{r}_1, \mathbf{v}_1)/\partial(\mathbf{r}_0, \mathbf{v}_0)$ is differentiated directly through `kdk_step` by Enzyme.
+3. **Galilean boost invariance:** $\partial \mathbf{a}(\mathbf{r}, \mathbf{v} + \mathbf{u})/\partial \mathbf{u}\big|_{\mathbf{u}=0} = \mathbf{0}$.
+
+Under `planted_bug`, the closing kick evaluates gravity at the midpoint $\mathbf{r}_0 + \tfrac{1}{2}\Delta t\,\mathbf{v}_0$ instead of $\mathbf{r}_1$: a short trajectory test still looks smooth and second-order, so naive step tests miss the secular drift, whereas `cofactor` pinpoints the broken symplectic identity on a single call:
+
+```
+0 finite primal step                                          n=6  max_rel=0.000e+00 | PASS (bar 1e-14)
+(a) conservative force: a(r) = -dPhi/dr (Enzyme)              n=6  max_rel=1.963e-16 | PASS (bar 1e-14)
+(b) symplectic Jacobian: M^T J M = J (Enzyme 6x6 map)         n=6  max_rel=2.418e-02 | FAIL (bar 1e-14)
+(c) Galilean boost invariance: da/du = 0 (Enzyme)             n=6  max_rel=0.000e+00 | PASS (bar 1e-15)
+```
+
+Expected summary across both configurations: `clean` **PASS**, `planted_bug` **FAIL** (and `examples/c_cooling/cooling` provides a minimal plain-C Newton Jacobian check).
+
+For your own code: `cofactor init` at the project root, `cofactor new <check>`, edit the four files, `cofactor run <check>`. For C++17/20 Kokkos kernels (`KOKKOS_INLINE_FUNCTION`, `Kokkos::min/max/sqrt`), include [`lib/cofactor_kokkos.h`](lib/cofactor_kokkos.h) in `harness.cc` to differentiate host-side kernels without linking Kokkos.
 
 ## What a run does
 1. **build** (optional recipe): an isolated build copy, e.g. with a test-only hook that dumps raw states from a real run;
@@ -77,8 +93,9 @@ submits the job, which runs frozen copies of cofactor and of the check.
 ## Examples
 | project | check | shows |
 |---|---|---|
-| `examples/c_cooling` | `cooling` | the smallest complete check: plain C, synthetic inputs, a planted bug that must fail |
-| `examples/gizmo` | `kernel` | real code (GIZMO's SPH kernel), every kernel shape x dimension, no build needed |
+| `examples/kepler_symplectic` | `symplectic` | softened 2-body KDK integrator: $\mathbf{a} = -\nabla\Phi$, 6x6 symplectic Jacobian $M^T J M = J$, Galilean boost invariance, and a planted midpoint-kick bug |
+| `examples/c_cooling` | `cooling` | minimal plain-C check: hand `dLambda/dT` and implicit Newton `dR/dT` vs Enzyme |
+| `examples/gizmo` | `kernel` / `gravity_kernel` | real GIZMO SPH & gravity kernels (`mesh/kernel.h`): `dwk`, force/tidal/`dphi_dh`, Poisson consistency across all kernel shapes x dimensions |
 | `examples/gizmo` | `mhd_face` | a large code end to end: hook, no-FMA build, dump run, bitwise replay of the MHD face, adjoints, energy bookings, Galilean invariance |
 
 The GIZMO setup is run against a GIZMO source tree: `cofactor run examples/gizmo/kernel -s <gizmo>`.

@@ -76,8 +76,16 @@ def load_site():
             S = ini(c)
             S.path = Path(c).resolve()
             return S
-    raise Fail("no site configuration: copy site.example.ini to ~/.config/cofactor/site.ini (or <cofactor>/site.ini, "
-               "or set COFACTOR_SITE) and edit it")
+    # Workstation zero-config fallback when no site.ini exists: allow Dual-AD checks out of the box
+    S = configparser.ConfigParser(interpolation=None)
+    S.optionxform = str
+    S.read_dict({
+        "toolchain": {"clang": "clang++" if shutil.which("clang++") else "g++", "ad_backend": "auto"},
+        "batch": {"require_batch": "no"},
+        "paths": {"work": os.environ.get("COFACTOR_WORK", "/tmp/cofactor-work")},
+    })
+    S.path = Path("(workstation-auto)")
+    return S
 
 
 def check_sources():
@@ -311,26 +319,74 @@ def enzyme_plugin_flags(S, plugin_path):
     return f"-fplugin={qp}"
 
 
+def is_apple_clang(compiler):
+    """Return True if `compiler` resolves to macOS AppleClang (which rejects -fplugin / -enzyme-loose-types)."""
+    first = shlex.split(compiler)[0] if compiler.strip() else "clang++"
+    try:
+        r = subprocess.run([first, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           universal_newlines=True, timeout=10)
+        return "Apple clang" in (r.stdout or "") or "Apple LLVM" in (r.stdout or "")
+    except OSError:
+        return False
+
+
+def resolve_ad_backend(S, T=None, cfg=None):
+    """Return ('enzyme' | 'dual', reason). Priority: target/config ad_backend, then site toolchain.ad_backend ('auto')."""
+    mode = (tval(T, cfg, "ad_backend", "") if (T is not None and cfg is not None) else "").strip().lower()
+    if not mode:
+        mode = S.get("toolchain", "ad_backend", fallback="auto").strip().lower() or "auto"
+    if mode not in ("auto", "enzyme", "dual"):
+        raise Fail(f"unknown ad_backend {mode!r} (expected auto, enzyme, or dual)", 4)
+    plugin_raw = os.path.expandvars(S.get("toolchain", "enzyme_plugin", fallback="")).strip()
+    plugin_ok = bool(plugin_raw) and Path(plugin_raw).is_file()
+    clang_bin = S.get("toolchain", "clang", fallback="clang++")
+    custom_ef = S.get("toolchain", "enzyme_flags", fallback="").strip()
+    apple = is_apple_clang(clang_bin) and not custom_ef
+    if mode == "dual":
+        return "dual", "ad_backend=dual"
+    if mode == "enzyme":
+        if not plugin_ok and not custom_ef:
+            raise Fail(f"ad_backend=enzyme requires a valid toolchain.enzyme_plugin (got {plugin_raw or '(unset)'!r})", 4)
+        if apple:
+            raise Fail(f"ad_backend=enzyme is not supported by AppleClang ({clang_bin}); install upstream LLVM/Clang + Enzyme or use ad_backend=auto/dual", 4)
+        return "enzyme", f"enzyme ({plugin_raw})"
+    # mode == 'auto'
+    if plugin_ok and not apple:
+        return "enzyme", f"auto -> enzyme ({plugin_raw})"
+    why = "AppleClang host compiler" if apple else "enzyme_plugin not configured/found"
+    if T is not None and cfg is not None:
+        sup = tval(T, cfg, "dual_ad", "").strip().lower()
+        if sup in ("no", "false", "0"):
+            raise Fail(f"check {T.name} ({cfg}) requires the Enzyme plugin (dual_ad=no), and {why}", 4)
+    return "dual", f"auto -> dual ({why})"
+
+
 def do_harness(S, T, cfg, src, accept=False):
     require_batch(S, "harness")
     W = workdir(S, T, cfg, src)
     do_extract(S, T, cfg, src, accept)
     ctx = context(S, T, cfg, src)
+    backend, backend_why = resolve_ad_backend(S, T, cfg)
     dl = [d for l in lines(tval(T, cfg, "defines")) for d in l.split()]
     df = tval(T, cfg, "defines_from")
     if df.strip():  # the code's own config file (e.g. GIZMO/AREPO/GADGET Config.sh): the copied code sees the build's macros
         dl = config_defines(subst(df, ctx, f"{T.name} defines_from")) + dl
+    if backend == "dual" and "COFACTOR_DUAL_AD" not in dl:
+        dl.append("COFACTOR_DUAL_AD")
     defs = " ".join(shlex.quote(f"-D{d}") for d in dl)
     flags = subst(tval(T, cfg, "harness_flags"), ctx, f"{T.name} harness_flags")
     opt = tval(T, cfg, "harness_optimize", "-O2")
-    pflags = enzyme_plugin_flags(S, ctx["plugin"])
     sysroot_flag = ""
     if sys.platform == "darwin" and "-isysroot" not in flags:
         sr = subprocess.run(["xcrun", "--show-sdk-path"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True)
         if sr.returncode == 0 and sr.stdout.strip():
             sysroot_flag = f"-isysroot {shlex.quote(sr.stdout.strip())} "
-    base = (f"{ctx['clang']} -std={tval(T, cfg, 'std', 'c++14')} {opt} -ffp-contract=off {sysroot_flag}{pflags} "
-            f"-mllvm -enzyme-loose-types=1 -mllvm -enzyme-globals-default-inactive=1 "
+    if backend == "enzyme":
+        pflags = enzyme_plugin_flags(S, ctx["plugin"])
+        ad_flags = f"{pflags} -mllvm -enzyme-loose-types=1 -mllvm -enzyme-globals-default-inactive=1 "
+    else:
+        ad_flags = ""
+    base = (f"{ctx['clang']} -std={tval(T, cfg, 'std', 'c++14')} {opt} -ffp-contract=off {sysroot_flag}{ad_flags}"
             f"-Wno-unused-variable -Wno-unused-but-set-variable -Wno-unknown-pragmas -Wno-deprecated-declarations "
             f"{defs} -I{shlex.quote(str(W / 'gen'))} -I{shlex.quote(str(ROOT / 'lib'))} -I{shlex.quote(str(T.dir))} "
             f"{shlex.quote(str(T.dir / tval(T, cfg, 'harness', 'harness.cc')))} "
@@ -339,9 +395,13 @@ def do_harness(S, T, cfg, src, accept=False):
     fwd = False
     if rc:
         log_txt = (W / "compile.log").read_text(errors="replace") if (W / "compile.log").is_file() else ""
-        if not is_enzyme_compile_error(log_txt) and tval(T, cfg, "allow_fwd_fallback", "enzyme") != "always":
+        if backend != "enzyme" or (not is_enzyme_compile_error(log_txt) and tval(T, cfg, "allow_fwd_fallback", "enzyme") != "always"):
             print(tail(W / "compile.log", 15))
-            raise Fail(f"harness compile of {cfg} failed (C++/toolchain error, not Enzyme reverse-mode; see {W / 'compile.log'})", 4)
+            if backend == "dual" and ("__enzyme_fwddiff" in log_txt or "__enzyme_autodiff" in log_txt):
+                raise Fail(f"harness compile of {cfg} failed under Dual AD ({backend_why}): this check calls raw __enzyme_* "
+                           f"without COFACTOR_DUAL_AD support; configure Clang+Enzyme or add Dual AD support to harness.cc "
+                           f"(see {W / 'compile.log'})", 4)
+            raise Fail(f"harness compile of {cfg} failed (C++/toolchain error; see {W / 'compile.log'})", 4)
         print(f"compile {cfg}: Enzyme reverse-mode failed (exit {rc}, {W / 'compile.log'}); retrying forward-only: reverse rows will be REVERSE SKIPPED")
         rc = sh(S, base + " -DFWD_ONLY", W / "compile_fwd.log", timeout=1800, harness=True)
         fwd = True
@@ -358,7 +418,8 @@ def do_harness(S, T, cfg, src, accept=False):
     res = res_text.split("\n")
     summ = [l for l in res if l.startswith("cofactor ") or "| FAIL" in l or "BAR WITHOUT ROW" in l]
     print("\n".join(summ) if summ else tail(W / "results.txt"))
-    print(f"harness {cfg}: {WORD.get(rc, f'exit {rc}')}{' (forward-only build)' if fwd else ''}, results {W / 'results.txt'}")
+    mode_note = " (Dual AD)" if backend == "dual" else (" (forward-only build)" if fwd else "")
+    print(f"harness {cfg}: {WORD.get(rc, f'exit {rc}')}{mode_note}, results {W / 'results.txt'}")
     return rc if rc in (0, 1, 2) else 4
 
 
@@ -426,8 +487,12 @@ def do_submit(S, T, cfgs, src, accept=False):
 
 def do_check_env(S):
     print(f"site file: {S.path}")
-    plugin = Path(os.path.expandvars(S.get("toolchain", "enzyme_plugin", fallback="")))
-    print(f"enzyme plugin: {plugin} {'found' if plugin.is_file() else 'MISSING'}")
+    plugin_str = os.path.expandvars(S.get("toolchain", "enzyme_plugin", fallback="")).strip()
+    plugin = Path(plugin_str) if plugin_str else None
+    p_found = bool(plugin and plugin.is_file())
+    backend, backend_why = resolve_ad_backend(S)
+    print(f"enzyme plugin: {plugin if plugin else '(unset)'} {'found' if p_found else 'MISSING'}")
+    print(f"ad_backend: {backend} ({backend_why}); dual header: {ROOT / 'lib' / 'cofactor_dual.h'}")
     work = Path(os.path.expandvars(S.get("paths", "work", fallback="")))
     print(f"work directory: {work} {'exists' if work.is_dir() else '(created on first use)'}")
     rb = S.get("batch", "require_batch", fallback="no")
@@ -436,7 +501,7 @@ def do_check_env(S):
     print(f"project: {P if P else '(none: not inside a directory tree with .cofactor/)'}")
     print(f"checks: {', '.join(all_targets())}")
     print("smoke test: 'cofactor submit examples/c_cooling/cooling' (or 'cofactor run ...' where computing is allowed)")
-    return 0 if plugin.is_file() else 4
+    return 0 if (p_found or backend == "dual") else 4
 
 
 def do_list():

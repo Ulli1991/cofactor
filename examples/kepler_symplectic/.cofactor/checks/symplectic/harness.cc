@@ -7,7 +7,22 @@
 #include <cstring>
 #include "cofactor_checks.h"
 #include "cofactor_enzyme.h"
+namespace primal_ns {
 #include "ext_integrator.h"
+}
+#ifdef COFACTOR_DUAL_AD
+namespace dual_ns {
+#define std cofactor_dual_std
+#define double cofactor::Dual
+#include "ext_integrator.h"
+#undef double
+#undef std
+}
+#endif
+using primal_ns::GravParams;
+using primal_ns::grav_accel;
+using primal_ns::grav_potential;
+using primal_ns::kdk_step;
 
 static void step_6d(const double z0[6], double dt, const GravParams *p, double z1[6])
 {
@@ -48,22 +63,39 @@ int main(int argc, char **argv)
             /* (a) F = -grad Phi */
             double a_code[3], a_ad[3];
             grav_accel(z0, z0 + 3, &p, a_code);
-            for(int k = 0; k < 3; k++)
-            {
-                double dr[3] = {0, 0, 0}; dr[k] = 1.0;
-                double dphi = __enzyme_fwddiff<double>((void *)grav_potential, enzyme_dup, z0, dr, enzyme_const, &p);
-                a_ad[k] = -dphi;
-            }
+#ifdef COFACTOR_DUAL_AD
+        dual_ns::GravParams dp = {Dual(p.mu), Dual(p.eps2)};
+        for(int k = 0; k < 3; k++)
+        {
+            Dual rz[3] = {Dual(z0[0]), Dual(z0[1]), Dual(z0[2])}; rz[k].d = 1.0;
+            double dphi = dual_ns::grav_potential(rz, &dp).d;
+            a_ad[k] = -dphi;
+        }
+#else
+        for(int k = 0; k < 3; k++)
+        {
+            double dr[3] = {0, 0, 0}; dr[k] = 1.0;
+            double dphi = __enzyme_fwddiff<double>((void *)grav_potential, enzyme_dup, z0, dr, enzyme_const, &p);
+            a_ad[k] = -dphi;
+        }
+#endif
             rec("(a) conservative force: a(r) = -dPhi/dr (Enzyme)", relerr(a_code, a_ad, 3), where);
 
             /* (b) Symplectic condition M^T J M = J on the 6x6 Jacobian M = dz1/dz0 */
             double M[6][6];
             for(int col = 0; col < 6; col++)
             {
+#ifdef COFACTOR_DUAL_AD
+                Dual rz[6], yz[6];
+                for(int q = 0; q < 6; q++) { rz[q] = Dual(z0[q], (q == col) ? 1.0 : 0.0); }
+                dual_ns::kdk_step(rz, rz + 3, Dual(dt), &dp, yz, yz + 3);
+                for(int row = 0; row < 6; row++) { M[row][col] = yz[row].d; }
+#else
                 double dz0[6] = {0}, y[6] = {0}, dy[6] = {0};
                 dz0[col] = 1.0;
                 __enzyme_fwddiff<void>((void *)step_6d, enzyme_dup, z0, dz0, enzyme_const, dt, enzyme_const, &p, enzyme_dup, y, dy);
                 for(int row = 0; row < 6; row++) { M[row][col] = dy[row]; }
+#endif
             }
             double J[6][6] = {{0}}, MtJM[6][6] = {{0}};
             for(int k = 0; k < 3; k++) { J[k][3 + k] = 1.0; J[3 + k][k] = -1.0; }
@@ -78,10 +110,19 @@ int main(int argc, char **argv)
             double max_boost_sens = 0.0;
             for(int k = 0; k < 3; k++)
             {
+#ifdef COFACTOR_DUAL_AD
+                Dual rz[3] = {Dual(z0[0]), Dual(z0[1]), Dual(z0[2])};
+                Dual vz[3] = {Dual(z0[3]), Dual(z0[4]), Dual(z0[5])};
+                vz[k].d = 1.0;
+                Dual az[3];
+                dual_ns::grav_accel(rz, vz, &dp, az);
+                for(int d = 0; d < 3; d++) { max_boost_sens = std::fmax(max_boost_sens, std::fabs(az[d].d)); }
+#else
                 double u0[3] = {0, 0, 0}, du[3] = {0, 0, 0}, a0[3] = {0}, da[3] = {0};
                 du[k] = 1.0;
                 __enzyme_fwddiff<void>((void *)boosted_accel, enzyme_const, z0, enzyme_const, z0 + 3, enzyme_dup, u0, du, enzyme_const, &p, enzyme_dup, a0, da);
                 for(int d = 0; d < 3; d++) { max_boost_sens = std::fmax(max_boost_sens, std::fabs(da[d])); }
+#endif
             }
             rec("(c) Galilean boost invariance: da/du = 0 (Enzyme)", max_boost_sens, where);
         }

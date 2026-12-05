@@ -42,6 +42,12 @@ using std::sqrt;
 template <typename T>
 inline void atomic_add(T *dest, const T val) { *dest += val; }
 
+template <typename T, typename U>
+inline void atomic_add(T *dest, const U val) { *dest += static_cast<T>(val); }
+
+template <typename T>
+inline void atomic_max(T *dest, const T val) { if (val > *dest) *dest = val; }
+
 template <typename T>
 struct UnmanagedView1D {
     T *ptr;

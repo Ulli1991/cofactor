@@ -96,6 +96,7 @@ submits the job, which runs frozen copies of cofactor and of the check.
 | `examples/kepler_symplectic` | `symplectic` | softened 2-body KDK integrator: $\mathbf{a} = -\nabla\Phi$, 6x6 symplectic Jacobian $M^T J M = J$, Galilean boost invariance, and a planted midpoint-kick bug |
 | `examples/c_cooling` | `cooling` | minimal plain-C check: hand `dLambda/dT` and implicit Newton `dR/dT` vs Enzyme |
 | `examples/gizmo` | `kernel` / `gravity_kernel` | real GIZMO SPH & gravity kernels (`mesh/kernel.h`): `dwk`, force/tidal/`dphi_dh`, Poisson consistency across all kernel shapes x dimensions |
+| `examples/gizmo` | `stella_cloud_wind_fb` | Stella molecular-cloud wind/SN coupling (`mechanical_fb_functions.h` + `mechanical_fb_cell_energy.h`): balanced mass-kernel shares, 32-slot metal & Type-Ia conservation, AD energy-rate & cold-ejecta invariance (`clean` PASS, double-dilution `planted_bug` FAIL) |
 | `examples/gizmo` | `mhd_face` | a large code end to end: hook, no-FMA build, dump run, bitwise replay of the MHD face, adjoints, energy bookings, Galilean invariance |
 
 The GIZMO setup is run against a GIZMO source tree: `cofactor run examples/gizmo/kernel -s <gizmo>`.

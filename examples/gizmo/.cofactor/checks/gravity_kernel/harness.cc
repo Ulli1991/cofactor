@@ -13,7 +13,18 @@
 #include "cofactor_enzyme.h"
 #include "cofactor_checks.h"
 #include "ext_kernel_defs.h"
+namespace primal_ns {
 #include "ext_kernel_fun.h"
+}
+#ifdef COFACTOR_DUAL_AD
+namespace dual_ns {
+#define double cofactor::Dual
+#include "ext_kernel_fun.h"
+#undef double
+}
+#endif
+using primal_ns::kernel_gravity;
+using primal_ns::kernel_main;
 
 static double g(double u, int mode) {return kernel_gravity(u, 1.0, 1.0, mode);}
 static double phi(double u) {return g(u, -1);}
@@ -31,8 +42,13 @@ int main(int argc, char **argv)
     for(double u : us)
     {
         char w[64]; snprintf(w, sizeof(w), "%s u=%.6f", cfg.c_str(), u);
+#ifdef COFACTOR_DUAL_AD
+        double dphi = dual_ns::kernel_gravity(Dual(u, 1.0), Dual(1.0), Dual(1.0), -1).d;
+        double dm1  = dual_ns::kernel_gravity(Dual(u, 1.0), Dual(1.0), Dual(1.0), 1).d;
+#else
         double dphi = __enzyme_fwddiff<double>((void *)phi, u, 1.0);
         double dm1 = __enzyme_fwddiff<double>((void *)m1, u, 1.0);
+#endif
         double a1 = m1(u), b1 = dphi / u;
         rec("(g1) mode 1 = (1/u) dphi/du", fabs(a1 - b1) / fmax(fabs(b1), 1e-3 * s1), w);
         double a2 = g(u, 2), b2 = -dm1 / u;

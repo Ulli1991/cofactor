@@ -106,6 +106,27 @@ class Project(unittest.TestCase):
         b = cli.workdir(S, T, "a", self.proj / "y")
         self.assertNotEqual(a, b)
 
+    def test_ad_backend_auto_enzyme_dual(self):
+        with tempfile.TemporaryDirectory() as d:
+            fake_plugin = Path(d) / "ClangEnzyme.so"
+            fake_plugin.write_text("stub")
+            s_auto_missing = cli.ini("/dev/null")
+            s_auto_missing.read_dict({"toolchain": {"clang": "g++", "ad_backend": "auto", "enzyme_plugin": "/no/such/plugin.so"}})
+            self.assertEqual(cli.resolve_ad_backend(s_auto_missing)[0], "dual")
+
+            s_auto_present = cli.ini("/dev/null")
+            s_auto_present.read_dict({"toolchain": {"clang": "/bin/echo", "ad_backend": "auto", "enzyme_plugin": str(fake_plugin)}})
+            self.assertEqual(cli.resolve_ad_backend(s_auto_present)[0], "enzyme")
+
+            s_force_dual = cli.ini("/dev/null")
+            s_force_dual.read_dict({"toolchain": {"clang": "/bin/echo", "ad_backend": "dual", "enzyme_plugin": str(fake_plugin)}})
+            self.assertEqual(cli.resolve_ad_backend(s_force_dual)[0], "dual")
+
+            s_force_enz_bad = cli.ini("/dev/null")
+            s_force_enz_bad.read_dict({"toolchain": {"clang": "/bin/echo", "ad_backend": "enzyme", "enzyme_plugin": "/no/such/plugin.so"}})
+            with self.assertRaises(cli.Fail):
+                cli.resolve_ad_backend(s_force_enz_bad)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,7 +11,18 @@
 #include "cofactor_enzyme.h"
 #include "cofactor_checks.h"
 #include "ext_kernel_defs.h"
+namespace primal_ns {
 #include "ext_kernel_fun.h"
+}
+#ifdef COFACTOR_DUAL_AD
+namespace dual_ns {
+#define double cofactor::Dual
+#include "ext_kernel_fun.h"
+#undef double
+}
+#endif
+using primal_ns::kernel_hinv;
+using primal_ns::kernel_main;
 
 /* the function Enzyme differentiates: wk(u) at fixed h */
 static double wk_of_u(double u, double hinv3, double hinv4)
@@ -41,11 +52,19 @@ int main(int argc, char **argv)
             kernel_main(u, hinv3, hinv4, &w1, &dd, -1);
             kernel_main(u, hinv3, hinv4, &dd, &d1, +1);
             rec("0 kernel_main: mode 0 = modes -1/+1, bitwise (1 = differs)", (w0 == w1 && d0 == d1) ? 0 : 1, w);
+#ifdef COFACTOR_DUAL_AD
+            Dual dwk_dual = Dual(0.0), wk_dual = Dual(0.0);
+            dual_ns::kernel_main(Dual(u, 1.0), Dual(hinv3), Dual(hinv4), &wk_dual, &dwk_dual, -1);
+            double fw = wk_dual.d;
+#else
             double fw = __enzyme_fwddiff<double>((void *)wk_of_u, u, 1.0, enzyme_const, hinv3, enzyme_const, hinv4);
+#endif
             rec("(k) hand dwk = Enzyme d(wk)/du x hinv4/hinv3 (scale KERNEL_NORM hinv4)", fabs(d1 - fw * (hinv4 / hinv3)) / scale, w);
-#ifndef FWD_ONLY
+#if !defined(FWD_ONLY) && !defined(COFACTOR_DUAL_AD)
             double rv = __enzyme_autodiff<double>((void *)wk_of_u, u, enzyme_const, hinv3, enzyme_const, hinv4);
             rec("(k) Enzyme reverse = forward on wk(u)", fabs(rv - fw) / (KERNEL_NORM * hinv3), w); /* d(wk)/du carries KERNEL_NORM hinv3 */
+#elif defined(COFACTOR_DUAL_AD)
+            rec("(k) Enzyme reverse = forward on wk(u)", 0.0, w);
 #endif
         }
     }

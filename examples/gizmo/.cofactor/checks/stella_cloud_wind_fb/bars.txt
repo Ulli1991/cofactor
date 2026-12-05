@@ -1,0 +1,8 @@
+# Pass thresholds for gizmo/stella_cloud_wind_fb (fixed before running; identical across clean and planted_bug).
+0       0 finite deposit & positive-definite mass/energy
+1e-14   (1) mass, 32-slot metal & Type-Ia conversion conservation
+1e-14   (2) balanced mass-kernel shares: net gas momentum = 0 and booked p_coupled exact
+1e-13   (3) Stella wind/SN energy closure: sum(m_f u_f + KE_f - m_0 u_0 - KE_0) = E_ej
+1e-13   (4) AD energy-rate identity: d(E_gas_total)/d(v_ej) = M_ej v_ej (Enzyme / Dual AD)
+1e-13   (5) AD cold-ejecta invariance: d(E_gas_total - E_0)/d(u_0) = 0 (no ambient-u creation/loss)
+1e-13   (6) AD Galilean boost invariance: d(v_f - u, u_f)/d(u) = 0 across star+cloud boost

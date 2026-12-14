@@ -89,11 +89,11 @@ int main() {
 }
 EOF
 $CXX -std=c++14 -Wall -Werror -Ilib $TMP/t_dual.cc -o $TMP/t_dual && $TMP/t_dual || rc=1
-COFACTOR_WORK=$TMP/work ./bin/cofactor run examples/kepler_symplectic/symplectic --accept > $TMP/run.log 2>&1 || rc=1
+COFACTOR_WORK=$TMP/work ./bin/cofactor run examples/kepler_symplectic/symplectic > $TMP/run.log 2>&1 || rc=1
 grep -q "2/2 configs as expected" $TMP/run.log || { cat $TMP/run.log; rc=1; }
 # without Enzyme, c_cooling's reverse-mode row cannot run: the clean config must come out INCOMPLETE, never PASS
 if ! ./bin/cofactor check-env 2>/dev/null | grep -q "^ad_backend: enzyme"; then
-    COFACTOR_WORK=$TMP/work ./bin/cofactor run examples/c_cooling/cooling -c clean --accept > $TMP/run2.log 2>&1
+    COFACTOR_WORK=$TMP/work ./bin/cofactor run examples/c_cooling/cooling -c clean > $TMP/run2.log 2>&1
     grep -q "clean  *INCOMPLETE" $TMP/run2.log || { cat $TMP/run2.log; rc=1; }
 fi
 rm -rf $TMP

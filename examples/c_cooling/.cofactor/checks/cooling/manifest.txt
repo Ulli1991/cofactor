@@ -1,0 +1,2 @@
+ext_table.h  cbce090a631b4db0  cooling.c:6-8
+ext_cooling.h  f9a9f7094f308fcb  cooling.c:10-18, cooling.c:21-31, cooling.c:34-37, cooling.c:40-44

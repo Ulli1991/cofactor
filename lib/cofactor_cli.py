@@ -237,6 +237,30 @@ def resolve_src(T, cfg, src, need):
     return None
 
 
+def manifest_path(S, T, cfg, src):
+    """Persistent extraction manifest path.
+    - When extracting directly from the check's own project root (`extract_from == 'src'` and `src == T.project`),
+      stores `<check_dir>/manifest.txt` inside `.cofactor/` so the 'target changed' gate can be committed and survives
+      reboots or `/tmp` work-directory wipes.
+    - When extracting from an external `-s SRC` tree (`src != T.project`), stores a source-tagged manifest inside
+      `<project>/.cofactor/manifests/<check>_<srctag>.txt` (or `<check_dir>/.manifests/` for standalone checks).
+    - When `extract_from == 'build'`, the extracted files depend on per-config build products (`Config.sh`, patches),
+      so stores `<project>/.cofactor/manifests/<check>_<srctag>_<cfg>.txt` (surviving workdir wipes per config)."""
+    import hashlib
+    frm = tval(T, cfg, "extract_from", "src")
+    p_src = Path(src).resolve() if src else None
+    p_proj = T.project.resolve() if T.project is not None else None
+    custom = tval(T, cfg, "manifest", "").strip()
+    if custom:
+        return Path(subst(custom, context(S, T, cfg, src), f"{T.name} manifest")).resolve()
+    if frm == "src" and p_proj is not None and p_src == p_proj:
+        return T.dir / "manifest.txt"
+    tag = f"{p_src.name}_{hashlib.sha1(str(p_src).encode()).hexdigest()[:6]}" if p_src else "nosrc"
+    man_root = (p_proj / ".cofactor" / "manifests") if p_proj is not None else (T.dir / ".manifests")
+    suffix = f"_{cfg}" if frm == "build" else ""
+    return man_root / f"{T.dir.name}_{tag}{suffix}.txt"
+
+
 # ---------------------------------------------------------------- steps
 def do_extract(S, T, cfg, src, accept=False):
     W = workdir(S, T, cfg, src)
@@ -245,8 +269,8 @@ def do_extract(S, T, cfg, src, accept=False):
     base = W / "build" if frm == "build" else src
     if frm == "build" and not (W / "build").is_dir():
         raise Fail(f"{T.name} extracts from its build: run 'cofactor build' first")
-    # the manifest (hashes of the extracted blocks) lives in the work directory: it tracks this site's source between runs
-    cmd = [sys.executable, str(T.dir / tval(T, cfg, "spec", "spec.py")), str(base), str(W / "gen"), str(W)]
+    mp = manifest_path(S, T, cfg, src)
+    cmd = [sys.executable, str(T.dir / tval(T, cfg, "spec", "spec.py")), str(base), str(W / "gen"), str(mp)]
     env = dict(os.environ, PYTHONPATH=str(ROOT / "lib") + os.pathsep + os.environ.get("PYTHONPATH", ""))
     r = subprocess.run(cmd + (["--accept"] if accept else []), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        universal_newlines=True, timeout=300, env=env)

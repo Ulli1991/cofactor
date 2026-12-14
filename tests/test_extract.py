@@ -179,8 +179,8 @@ class TestVariantAndManifest(Base):
             self.X.variant("f.h", "v.h", [("not in the block", "y")])
 
     def test_manifest_created_unchanged_changed_accept(self):
-        def run(accept=False):
-            X = extract.Extractor(self.root / "src", self.root / "gen", self.root / "man")
+        def run(accept=False, target=self.root / "man"):
+            X = extract.Extractor(self.root / "src", self.root / "gen", target)
             X.block("c.h", "code.c", "/* start of constants */", "/* end of constants */")
             return X.finish(accept=accept)
         self.assertEqual(run(), 0)  # created
@@ -190,6 +190,13 @@ class TestVariantAndManifest(Base):
         self.assertEqual(run(), 3)  # target changed
         self.assertEqual(run(accept=True), 0)
         self.assertEqual(run(), 0)  # new manifest holds
+        # Explicit manifest.txt file path (used inside .cofactor/checks/<name>/) works identically
+        explicit_man = self.root / "check_dir" / "manifest.txt"
+        self.assertEqual(run(target=explicit_man), 0)
+        self.assertTrue(explicit_man.is_file())
+        p.write_text(p.read_text().replace("A = 2.5", "A = 3.0"))
+        self.assertEqual(run(target=explicit_man), 3)
+        self.assertEqual(run(accept=True, target=explicit_man), 0)
 
 
 if __name__ == "__main__":

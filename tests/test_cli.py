@@ -127,6 +127,40 @@ class Project(unittest.TestCase):
             with self.assertRaises(cli.Fail):
                 cli.resolve_ad_backend(s_force_enz_bad)
 
+    def test_manifest_lives_in_cofactor_dir_and_survives_workdir_wipe(self):
+        import shutil
+        c = self.proj / ".cofactor" / "checks" / "chk"
+        (self.proj / "code.c").write_text("/* start */\nint k = 1;\n/* stop */\n")
+        (c / "spec.py").write_text(
+            "import sys, extract\n"
+            "def spec(X, src):\n"
+            "    X.block('ext.h', 'code.c', '/* start */', '/* stop */')\n"
+            "if __name__ == '__main__':\n"
+            "    extract.run(spec, sys.argv)\n"
+        )
+        S = cli.load_site()
+        T = cli.load_target("chk")
+        src = cli.resolve_src(T, "a", None, True)
+        cli.do_extract(S, T, "a", src)
+        man_path = cli.manifest_path(S, T, "a", src)
+        self.assertTrue(man_path.is_file())
+        self.assertIn(self.proj.resolve() / ".cofactor", man_path.parents)
+        # Wiping the transient work directory (e.g. /tmp/cofactor-work reboot) must NOT erase the manifest gate!
+        shutil.rmtree(Path(S.get("paths", "work")), ignore_errors=True)
+        (self.proj / "code.c").write_text("/* start */\nint k = 2;\n/* stop */\n")
+        with self.assertRaises(cli.Fail) as ctx:
+            cli.do_extract(S, T, "a", src)
+        self.assertEqual(ctx.exception.code, 3)
+        cli.do_extract(S, T, "a", src, accept=True)
+        cli.do_extract(S, T, "a", src)
+        # External -s SRC trees or extract_from=build configs do not share the in-tree manifest file
+        ext_src = Path(self.tmp.name) / "external_src"
+        ext_src.mkdir()
+        self.assertNotEqual(cli.manifest_path(S, T, "a", ext_src), man_path)
+        (c / "target.ini").write_text((c / "target.ini").read_text() + "\n[config:bld]\nextract_from = build\n")
+        T2 = cli.load_target("chk")
+        self.assertNotEqual(cli.manifest_path(S, T2, "bld", src), man_path)
+
 
 if __name__ == "__main__":
     unittest.main()

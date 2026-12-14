@@ -242,8 +242,12 @@ class Extractor:
         (self.O / "EXTRACTED.txt").write_text(man)
         if self.T is None:
             return 0
-        self.T.mkdir(parents=True, exist_ok=True)
-        mp = self.T / f"manifest_{self.O.name}.txt"  # one manifest per build config (out_dir name)
+        if self.T.suffix == ".txt":
+            self.T.parent.mkdir(parents=True, exist_ok=True)
+            mp = self.T
+        else:
+            self.T.mkdir(parents=True, exist_ok=True)
+            mp = self.T / f"manifest_{self.O.name}.txt"  # one manifest per build config (out_dir name)
         if not mp.is_file():
             mp.write_text(man)
             print(f"cofactor: manifest created ({len(self.rows)} blocks)")

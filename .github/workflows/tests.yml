@@ -1,12 +1,80 @@
 name: tests
 on: [push, pull_request]
 jobs:
-  tests:
+  dual:
+    name: regression tests (Dual backend)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: cofactor regression tests (extractor, CLI, check/report library)
+      - name: cofactor regression tests (extractor, CLI, check/report library, Dual AD)
         run: bash tests/run_tests.sh
+
+  enzyme:
+    name: regression tests and examples (Clang 18 + Enzyme)
+    runs-on: ubuntu-24.04
+    env:
+      ENZYME_COMMIT: b1d93d0b
+      ENZYME_PLUGIN: ${{ runner.temp }}/enzyme-build/Enzyme/ClangEnzyme-18.so
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: install LLVM/Clang 18 and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm-18-dev clang-18 libclang-18-dev cmake ninja-build
+      - name: cache Enzyme ClangEnzyme-18.so
+        id: cache-enzyme
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/enzyme-build/Enzyme/ClangEnzyme-18.so
+          key: enzyme-llvm18-${{ env.ENZYME_COMMIT }}
+      - name: build Enzyme ClangEnzyme-18.so
+        if: steps.cache-enzyme.outputs.cache-hit != 'true'
+        run: |
+          git init "${RUNNER_TEMP}/enzyme-src"
+          git -C "${RUNNER_TEMP}/enzyme-src" remote add origin https://github.com/EnzymeAD/Enzyme.git
+          git -C "${RUNNER_TEMP}/enzyme-src" fetch --depth 1 origin "${ENZYME_COMMIT}"
+          git -C "${RUNNER_TEMP}/enzyme-src" checkout FETCH_HEAD
+          cmake -S "${RUNNER_TEMP}/enzyme-src/enzyme" -B "${RUNNER_TEMP}/enzyme-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm \
+            -DCMAKE_C_COMPILER=clang-18 \
+            -DCMAKE_CXX_COMPILER=clang++-18
+          ninja -C "${RUNNER_TEMP}/enzyme-build" ClangEnzyme-18
+          test -f "${ENZYME_PLUGIN}"
+      - name: configure site.ini with ad_backend = enzyme
+        run: |
+          cat << EOF > "${RUNNER_TEMP}/site.ini"
+          [toolchain]
+          clang = clang++-18
+          ad_backend = enzyme
+          enzyme_plugin = ${ENZYME_PLUGIN}
+          [batch]
+          require_batch = no
+          [paths]
+          work = ${RUNNER_TEMP}/cofactor-work
+          EOF
+          COFACTOR_SITE="${RUNNER_TEMP}/site.ini" ./bin/cofactor check-env | tee "${RUNNER_TEMP}/env.log"
+          grep -q "^ad_backend: enzyme" "${RUNNER_TEMP}/env.log"
+      - name: run regression tests under Enzyme site config
+        run: |
+          COFACTOR_SITE="${RUNNER_TEMP}/site.ini" CXX=clang++-18 bash tests/run_tests.sh
+      - name: verify c_cooling and kepler_symplectic with Enzyme (clean PASS, planted_bug FAIL)
+        run: |
+          export COFACTOR_SITE="${RUNNER_TEMP}/site.ini"
+          ./bin/cofactor run examples/c_cooling/cooling --accept | tee "${RUNNER_TEMP}/cooling.log"
+          grep -q "c_cooling/cooling clean  *PASS$" "${RUNNER_TEMP}/cooling.log"
+          grep -q "c_cooling/cooling planted_bug  *FAIL$" "${RUNNER_TEMP}/cooling.log"
+          grep -q "reverse mode run" "${RUNNER_TEMP}/cooling.log"
+          ! grep -q "INCOMPLETE" "${RUNNER_TEMP}/cooling.log"
+
+          ./bin/cofactor run examples/kepler_symplectic/symplectic --accept | tee "${RUNNER_TEMP}/kepler.log"
+          grep -q "kepler_symplectic/symplectic clean  *PASS$" "${RUNNER_TEMP}/kepler.log"
+          grep -q "kepler_symplectic/symplectic planted_bug  *FAIL$" "${RUNNER_TEMP}/kepler.log"
+          grep -q "reverse mode run" "${RUNNER_TEMP}/kepler.log"
+          ! grep -q "INCOMPLETE" "${RUNNER_TEMP}/kepler.log"

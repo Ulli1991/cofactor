@@ -85,6 +85,54 @@ int main() {
     if (std::fabs(s.d / 1e170 - 1.0) > 1e-15) return 5;
     Dual r = 1e-200 / Dual(1e-170, 1.0);
     if (std::fabs(r.d / -1e140 - 1.0) > 1e-15) return 6;
+    /* self-aliasing compound assignments x *= x, x /= x, z *= z, z /= z */
+    Dual sx(3.0, 2.0);
+    sx /= sx;
+    if (std::fabs(sx.v - 1.0) > 1e-15 || std::fabs(sx.d) > 1e-15) return 7;
+    Dual sm(3.0, 2.0);
+    sm *= sm;
+    if (std::fabs(sm.v - 9.0) > 1e-15 || std::fabs(sm.d - 12.0) > 1e-15) return 8;
+    DualComplex sc(Dual(3.0, 1.0), Dual(4.0, -2.0));
+    sc /= sc;
+    if (std::fabs(sc.real().v - 1.0) > 1e-15 || std::fabs(sc.imag().v) > 1e-15 ||
+        std::fabs(sc.real().d) > 1e-15 || std::fabs(sc.imag().d) > 1e-15) return 9;
+    /* pow(Dual, Dual) and pow(double, Dual) for x <= 0 with active exponent must propagate NaN, never silently drop y.d */
+    Dual p_neg = pow(Dual(-2.0, 0.0), Dual(2.0, 1.0));
+    if (!std::isnan(p_neg.d)) return 10;
+    Dual p_neg_c = pow(-2.0, Dual(2.0, 1.0));
+    if (!std::isnan(p_neg_c.d)) return 11;
+    Dual p_zero = pow(Dual(0.0, 0.0), Dual(2.0, 1.0));
+    if (!std::isnan(p_zero.d)) return 12;
+    Dual p_neg_inact = pow(Dual(-2.0, 1.0), Dual(3.0, 0.0));
+    if (std::fabs(p_neg_inact.v - (-8.0)) > 1e-15 || std::fabs(p_neg_inact.d - 12.0) > 1e-15) return 13;
+    /* copysign, fmod, trunc, round, hypot scale invariance */
+    Dual cs1 = copysign(Dual(3.5, 2.0), Dual(-1.0, 5.0));
+    Dual cs2 = copysign(Dual(-3.5, 2.0), 1.0);
+    if (cs1.v != -3.5 || cs1.d != -2.0 || cs2.v != 3.5 || cs2.d != -2.0) return 14;
+    Dual fm = fmod(Dual(8.25, 3.0), Dual(2.5, 0.4));
+    /* 8.25 - trunc(8.25/2.5)*2.5 = 8.25 - 3*2.5 = 0.75; d = 3.0 - 3*0.4 = 1.8 */
+    if (std::fabs(fm.v - 0.75) > 1e-15 || std::fabs(fm.d - 1.8) > 1e-15) return 15;
+    Dual tr = trunc(Dual(-2.7, 4.0)), rd = round(Dual(2.6, 4.0));
+    if (tr.v != -2.0 || tr.d != 0.0 || rd.v != 3.0 || rd.d != 0.0) return 16;
+    Dual hy = hypot(Dual(3e200, 1.0), Dual(4e200, 0.0));
+    if (std::fabs(hy.v / 5e200 - 1.0) > 1e-15 || std::fabs(hy.d - 0.6) > 1e-15) return 17;
+    /* integer std::min / std::max inside a re-typed block (#define std cofactor_dual_std, #define double cofactor::Dual) */
+    {
+#define std cofactor_dual_std
+#define double cofactor::Dual
+        int ia = 3, ib = 7;
+        int imin = std::min(ia, ib), imax = std::max(ia, ib);
+        double da(3.0, 1.0), db(7.0, 2.0);
+        double dmin = std::min(da, db), dmax = std::max(da, 5.0);
+        double dcs = std::copysign(da, -1.0), dfm = std::fmod(db, da);
+        double dtr = std::trunc(da), drd = std::round(db);
+#undef double
+#undef std
+        if (imin != 3 || imax != 7) return 18;
+        if (dmin.v != 3.0 || dmin.d != 1.0 || dmax.v != 5.0 || dmax.d != 0.0) return 19;
+        if (dcs.v != -3.0 || dcs.d != -1.0 || std::fabs(dfm.v - 1.0) > 1e-15 || std::fabs(dfm.d - 0.0) > 1e-15) return 20;
+        if (dtr.v != 3.0 || drd.v != 7.0) return 21;
+    }
     return 0;
 }
 EOF

@@ -77,7 +77,7 @@ re-typed to `cofactor::Dual`. This is a convenience for laptops and has limits t
   primal values are bitwise those of the double code for `+ - * /`, which the tests check);
 - forward mode only: rows that need reverse mode are declared `not_run(...)`, print `NOT RUN` and make the run
   INCOMPLETE (exit 2), never PASS;
-- code that does not survive the re-typing (`printf` of doubles, unions, `memcpy`, integer results of `std::min`) does
+- code that does not survive the re-typing (`printf` of doubles, unions, `memcpy`) does
   not compile; such checks set `dual_ad = no` and need Enzyme.
 
 Results meant for a paper or a pull request should come from the Enzyme build.

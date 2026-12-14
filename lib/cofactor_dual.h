@@ -40,10 +40,17 @@ struct Dual {
 
     Dual &operator+=(const Dual &o) { v += o.v; d += o.d; return *this; }
     Dual &operator-=(const Dual &o) { v -= o.v; d -= o.d; return *this; }
-    Dual &operator*=(const Dual &o) { d = d * o.v + v * o.d; v *= o.v; return *this; }
+    Dual &operator*=(const Dual &o) {
+        double ov = o.v, od = o.d; /* safe under self-aliasing x *= x */
+        d = d * ov + v * od;
+        v *= ov;
+        return *this;
+    }
     Dual &operator/=(const Dual &o) {
-        v /= o.v;
-        d = (d - v * o.d) / o.v;
+        double ov = o.v, od = o.d; /* safe under self-aliasing x /= x */
+        double q = v / ov;
+        d = (d - q * od) / ov;
+        v = q;
         return *this;
     }
     Dual &operator+=(double s) { v += s; return *this; }
@@ -144,17 +151,42 @@ inline Dual erf(const Dual &x)   { return Dual(std::erf(x.v), 1.1283791670955125
 inline Dual erfc(const Dual &x)  { return Dual(std::erfc(x.v), -1.12837916709551257390 * std::exp(-x.v * x.v) * x.d); }
 inline Dual floor(const Dual &x) { return Dual(std::floor(x.v), 0.0); }
 inline Dual ceil(const Dual &x)  { return Dual(std::ceil(x.v), 0.0); }
+inline Dual trunc(const Dual &x) { return Dual(std::trunc(x.v), 0.0); }
+inline Dual round(const Dual &x) { return Dual(std::round(x.v), 0.0); }
+inline Dual copysign(const Dual &x, const Dual &y) {
+    double v = std::copysign(x.v, y.v);
+    if (x.v == 0.0) { return Dual(v, 0.0); }
+    double sx = std::signbit(x.v) ? -1.0 : 1.0;
+    double sy = std::signbit(y.v) ? -1.0 : 1.0;
+    return Dual(v, (sx * sy) * x.d);
+}
+inline Dual copysign(const Dual &x, double y) { return copysign(x, Dual(y)); }
+inline Dual copysign(double x, const Dual &y) { return Dual(std::copysign(x, y.v), 0.0); }
+inline Dual fmod(const Dual &x, const Dual &y) {
+    double r = std::fmod(x.v, y.v);
+    if (!std::isfinite(r)) { return Dual(r, std::numeric_limits<double>::quiet_NaN()); }
+    double q = std::trunc(x.v / y.v);
+    return Dual(r, x.d - q * y.d);
+}
+inline Dual fmod(const Dual &x, double y) {
+    double r = std::fmod(x.v, y);
+    return Dual(r, std::isfinite(r) ? x.d : std::numeric_limits<double>::quiet_NaN());
+}
+inline Dual fmod(double x, const Dual &y) { return fmod(Dual(x), y); }
 inline Dual fma(const Dual &a, const Dual &b, const Dual &c) {
     return Dual(a.v * b.v + c.v, a.d * b.v + a.v * b.d + c.d);
 }
 inline Dual hypot(const Dual &a, const Dual &b) {
     double h = std::hypot(a.v, b.v);
-    return Dual(h, (h == 0.0) ? 0.0 : (a.v * a.d + b.v * b.d) / h);
+    return Dual(h, (h == 0.0) ? 0.0 : (a.v / h) * a.d + (b.v / h) * b.d);
 }
+inline Dual hypot(const Dual &a, double b) { return hypot(a, Dual(b)); }
+inline Dual hypot(double a, const Dual &b) { return hypot(Dual(a), b); }
 inline Dual pow(const Dual &x, const Dual &y) {
     double p = std::pow(x.v, y.v);
     double dx = (x.d == 0.0) ? 0.0 : y.v * std::pow(x.v, y.v - 1.0) * x.d;
-    double dy = (y.d == 0.0 || x.v <= 0.0) ? 0.0 : p * std::log(x.v) * y.d;
+    /* d(x^y)/dy = x^y log(x) is undefined over the reals for x <= 0: never silently drop y.d != 0 */
+    double dy = (y.d == 0.0) ? 0.0 : ((x.v > 0.0) ? p * std::log(x.v) * y.d : std::numeric_limits<double>::quiet_NaN());
     return Dual(p, dx + dy);
 }
 inline Dual pow(const Dual &x, double y) {
@@ -167,7 +199,8 @@ inline Dual pow(const Dual &x, int y) {
 }
 inline Dual pow(double x, const Dual &y) {
     double p = std::pow(x, y.v);
-    return Dual(p, (y.d == 0.0 || x <= 0.0) ? 0.0 : p * std::log(x) * y.d);
+    double dy = (y.d == 0.0) ? 0.0 : ((x > 0.0) ? p * std::log(x) * y.d : std::numeric_limits<double>::quiet_NaN());
+    return Dual(p, dy);
 }
 inline Dual fmin(const Dual &a, const Dual &b) { return (a.v <= b.v) ? a : b; }
 inline Dual fmin(const Dual &a, double b)      { return (a.v <= b) ? a : Dual(b); }
@@ -175,8 +208,17 @@ inline Dual fmin(double a, const Dual &b)      { return (a <= b.v) ? Dual(a) : b
 inline Dual fmax(const Dual &a, const Dual &b) { return (a.v >= b.v) ? a : b; }
 inline Dual fmax(const Dual &a, double b)      { return (a.v >= b) ? a : Dual(b); }
 inline Dual fmax(double a, const Dual &b)      { return (a >= b.v) ? Dual(a) : b; }
+/* Constrained so std::min(int, int) / std::max(int, int) inside a re-typed block resolves to std::min<int>, not Dual! */
 inline Dual min(const Dual &a, const Dual &b)  { return fmin(a, b); }
+template <typename S, typename = typename std::enable_if<std::is_arithmetic<S>::value>::type>
+inline Dual min(const Dual &a, S b)            { return fmin(a, static_cast<double>(b)); }
+template <typename S, typename = typename std::enable_if<std::is_arithmetic<S>::value>::type>
+inline Dual min(S a, const Dual &b)            { return fmin(static_cast<double>(a), b); }
 inline Dual max(const Dual &a, const Dual &b)  { return fmax(a, b); }
+template <typename S, typename = typename std::enable_if<std::is_arithmetic<S>::value>::type>
+inline Dual max(const Dual &a, S b)            { return fmax(a, static_cast<double>(b)); }
+template <typename S, typename = typename std::enable_if<std::is_arithmetic<S>::value>::type>
+inline Dual max(S a, const Dual &b)            { return fmax(static_cast<double>(a), b); }
 inline bool isfinite(const Dual &x) { return std::isfinite(x.v) && std::isfinite(x.d); }
 inline bool isnan(const Dual &x)    { return std::isnan(x.v) || std::isnan(x.d); }
 inline bool isinf(const Dual &x)    { return std::isinf(x.v) || std::isinf(x.d); }
@@ -201,15 +243,17 @@ struct DualComplex {
     DualComplex &operator+=(const DualComplex &o) { re += o.re; im += o.im; return *this; }
     DualComplex &operator-=(const DualComplex &o) { re -= o.re; im -= o.im; return *this; }
     DualComplex &operator*=(const DualComplex &o) {
-        Dual nr = re * o.re - im * o.im;
-        Dual ni = re * o.im + im * o.re;
+        Dual ore = o.re, oim = o.im; /* safe under self-aliasing z *= z */
+        Dual nr = re * ore - im * oim;
+        Dual ni = re * oim + im * ore;
         re = nr; im = ni;
         return *this;
     }
     DualComplex &operator/=(const DualComplex &o) {
-        Dual d = o.re * o.re + o.im * o.im;
-        Dual nr = (re * o.re + im * o.im) / d;
-        Dual ni = (im * o.re - re * o.im) / d;
+        Dual ore = o.re, oim = o.im; /* safe under self-aliasing z /= z */
+        Dual d = ore * ore + oim * oim;
+        Dual nr = (re * ore + im * oim) / d;
+        Dual ni = (im * ore - re * oim) / d;
         re = nr; im = ni;
         return *this;
     }
@@ -260,6 +304,7 @@ using cofactor::atan;
 using cofactor::atan2;
 using cofactor::cbrt;
 using cofactor::ceil;
+using cofactor::copysign;
 using cofactor::cos;
 using cofactor::cosh;
 using cofactor::erf;
@@ -272,6 +317,7 @@ using cofactor::floor;
 using cofactor::fma;
 using cofactor::fmax;
 using cofactor::fmin;
+using cofactor::fmod;
 using cofactor::hypot;
 using cofactor::isfinite;
 using cofactor::isinf;
@@ -280,14 +326,18 @@ using cofactor::log;
 using cofactor::log10;
 using cofactor::log1p;
 using cofactor::log2;
+using std::max;
+using std::min;
 using cofactor::max;
 using cofactor::min;
 using cofactor::pow;
+using cofactor::round;
 using cofactor::sin;
 using cofactor::sinh;
 using cofactor::sqrt;
 using cofactor::tan;
 using cofactor::tanh;
+using cofactor::trunc;
 } // namespace cofactor_dual_std
 
 /* Make unqualified math calls in extracted C/C++ kernels find Dual overloads alongside <cmath>. */
@@ -300,6 +350,7 @@ using cofactor::atan;
 using cofactor::atan2;
 using cofactor::cbrt;
 using cofactor::ceil;
+using cofactor::copysign;
 using cofactor::cos;
 using cofactor::cosh;
 using cofactor::erf;
@@ -312,6 +363,7 @@ using cofactor::floor;
 using cofactor::fma;
 using cofactor::fmax;
 using cofactor::fmin;
+using cofactor::fmod;
 using cofactor::hypot;
 using cofactor::isfinite;
 using cofactor::isinf;
@@ -321,10 +373,12 @@ using cofactor::log10;
 using cofactor::log1p;
 using cofactor::log2;
 using cofactor::pow;
+using cofactor::round;
 using cofactor::sin;
 using cofactor::sinh;
 using cofactor::sqrt;
 using cofactor::tan;
 using cofactor::tanh;
+using cofactor::trunc;
 
 #endif // COFACTOR_DUAL_H

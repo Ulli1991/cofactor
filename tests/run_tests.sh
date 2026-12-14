@@ -36,12 +36,26 @@ int main() {
     DualComplex z = exp(DualComplex(Dual(0.2, 0.0), theta));
     if (std::fabs(z.real().d - (-std::exp(0.2) * std::sin(0.7))) > 1e-15) return 2;
     if (std::fabs(z.imag().d - ( std::exp(0.2) * std::cos(0.7))) > 1e-15) return 3;
+    /* the primal of a Dual computation is bitwise the double computation, and derivatives survive tiny denominators */
+    for (double a = 0.1; a < 100; a *= 1.0137) for (double b = 3.0; b < 50; b += 0.7) {
+        Dual q = Dual(a, 1.0); q /= Dual(b);
+        if ((Dual(a, 1.0) / b).v != a / b || (Dual(a, 1.0) / Dual(b)).v != a / b || (a / Dual(b, 1.0)).v != a / b || q.v != a / b) return 4;
+    }
+    Dual s = Dual(1e-170, 1.0) / Dual(1e-170);
+    if (std::fabs(s.d / 1e170 - 1.0) > 1e-15) return 5;
+    Dual r = 1e-200 / Dual(1e-170, 1.0);
+    if (std::fabs(r.d / -1e140 - 1.0) > 1e-15) return 6;
     return 0;
 }
 EOF
 $CXX -std=c++14 -Wall -Werror -Ilib $TMP/t_dual.cc -o $TMP/t_dual && $TMP/t_dual || rc=1
 COFACTOR_WORK=$TMP/work ./bin/cofactor run examples/kepler_symplectic/symplectic --accept > $TMP/run.log 2>&1 || rc=1
 grep -q "2/2 configs as expected" $TMP/run.log || { cat $TMP/run.log; rc=1; }
+# without Enzyme, c_cooling's reverse-mode row cannot run: the clean config must come out INCOMPLETE, never PASS
+if ! ./bin/cofactor check-env 2>/dev/null | grep -q "^ad_backend: enzyme"; then
+    COFACTOR_WORK=$TMP/work ./bin/cofactor run examples/c_cooling/cooling -c clean --accept > $TMP/run2.log 2>&1
+    grep -q "clean  *INCOMPLETE" $TMP/run2.log || { cat $TMP/run2.log; rc=1; }
+fi
 rm -rf $TMP
 echo "== $([ $rc = 0 ] && echo ALL TESTS PASSED || echo TESTS FAILED)"
 exit $rc

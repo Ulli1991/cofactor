@@ -13,7 +13,7 @@ static std::string bars_file(const char *content)
     std::string p = std::string("/tmp/cofactor_test_bars_") + std::to_string((long)getpid()) + ".txt";
     FILE *f = fopen(p.c_str(), "w"); fputs(content, f); fclose(f); return p;
 }
-static void reset() {g_stat.clear(); g_bars.clear();}
+static void reset() {g_stat.clear(); g_bars.clear(); g_notrun.clear();}
 static void expect(const char *name, int got, int want)
 {
     if(got != want) {printf("TEST FAIL: %s: got %d, want %d\n", name, got, want); g_failures++;}
@@ -37,6 +37,21 @@ int main()
 
     reset(); load_bars(b.c_str(), "cfg");
     rec("(1) check", NAN, "x"); expect("NaN fails", cofactor_report("t"), 1);
+
+    reset(); load_bars(b.c_str(), "cfg");
+    rec("(1) check", NAN, "x"); rec("(1) check", 0.0, "y"); expect("NaN is not erased by a later finite record", cofactor_report("t"), 1);
+
+    reset(); load_bars(b.c_str(), "cfg");
+    not_run("(1) check", "needs reverse mode"); expect("not_run row: incomplete, never a pass", cofactor_report("t"), 2);
+
+    reset(); load_bars(b.c_str(), "cfg");
+    rec("(1) check", 0.0, "x"); not_run("(1) check", "needs reverse mode");
+    expect("not_run wins over a record of the same row", cofactor_report("t"), 2);
+
+    reset(); b = bars_file("1e-12 (1)\n1e-12 (2)\n"); load_bars(b.c_str(), "cfg");
+    rec("(1) check", 1e-6, "x"); not_run("(2) check", "needs reverse mode");
+    expect("a failing row beats not_run", cofactor_report("t"), 1);
+    b = bars_file("1e-12 (1)\n");
 
     reset(); load_bars(b.c_str(), "cfg");
     rec("(9) other row", 1e-20, "x"); expect("bar without its row fails", cofactor_report("t"), 1);

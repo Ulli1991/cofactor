@@ -54,9 +54,10 @@ int main(int argc, char **argv)
         /* 3: reverse mode agrees with forward mode */
         double r = __enzyme_autodiff<double>((void *)cooling_lambda, T);
         rec("(3) Enzyme reverse = forward on Lambda(T)", fabs(r - e) / fmax(fabs(e), 1e-300), w);
-#elif defined(COFACTOR_DUAL_AD)
-        rec("(3) Enzyme reverse = forward on Lambda(T)", 0.0, w);
 #endif
     }
+#if defined(FWD_ONLY) || defined(COFACTOR_DUAL_AD)
+    not_run("(3) Enzyme reverse = forward on Lambda(T)", "needs Enzyme reverse mode");
+#endif
     return cofactor_report("c_cooling");
 }

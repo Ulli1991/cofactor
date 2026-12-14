@@ -1,7 +1,8 @@
 // cofactor harness for examples/kepler_symplectic:
-//   (a) Conservative force: hand acceleration a(r) == -nabla Phi(r) via Enzyme.
+//   (a) Conservative force: hand acceleration a(r) == -nabla Phi(r) via AD.
 //   (b) Symplecticity: phase-space Jacobian M = d(r1, v1)/d(r0, v0) satisfies M^T J M == J.
-//   (c) Galilean invariance: d a(r + u*t, v + u) / du |_{u=0} == 0 at fixed relative separation.
+//   (c) Angular momentum: r1 x v1 == r0 x v0 to round-off (central force).
+// AD is Enzyme, or the Dual backend (COFACTOR_DUAL_AD) where no Enzyme plugin is available.
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -27,12 +28,6 @@ using primal_ns::kdk_step;
 static void step_6d(const double z0[6], double dt, const GravParams *p, double z1[6])
 {
     kdk_step(z0, z0 + 3, dt, p, z1, z1 + 3);
-}
-
-static void boosted_accel(const double r[3], const double v[3], const double u[3], const GravParams *p, double a[3])
-{
-    double vb[3] = {v[0] + u[0], v[1] + u[1], v[2] + u[2]};
-    grav_accel(r, vb, p, a);
 }
 
 int main(int argc, char **argv)
@@ -79,7 +74,7 @@ int main(int argc, char **argv)
             a_ad[k] = -dphi;
         }
 #endif
-            rec("(a) conservative force: a(r) = -dPhi/dr (Enzyme)", relerr(a_code, a_ad, 3), where);
+            rec("(a) conservative force: a(r) = -dPhi/dr (AD)", relerr(a_code, a_ad, 3), where);
 
             /* (b) Symplectic condition M^T J M = J on the 6x6 Jacobian M = dz1/dz0 */
             double M[6][6];
@@ -104,27 +99,17 @@ int main(int argc, char **argv)
                     for(int a = 0; a < 6; a++)
                         for(int b = 0; b < 6; b++)
                             MtJM[i][j] += M[a][i] * J[a][b] * M[b][j];
-            rec("(b) symplectic Jacobian: M^T J M = J (Enzyme 6x6 phase-space map)", relerr(&MtJM[0][0], &J[0][0], 36), where);
+            rec("(b) symplectic Jacobian: M^T J M = J (AD 6x6 phase-space map)", relerr(&MtJM[0][0], &J[0][0], 36), where);
 
-            /* (c) Galilean boost invariance da/du = 0 */
-            double max_boost_sens = 0.0;
+            /* (c) angular momentum L = r x v is conserved by the step to round-off (no AD: a plain identity) */
+            double L0[3], L1[3];
             for(int k = 0; k < 3; k++)
             {
-#ifdef COFACTOR_DUAL_AD
-                Dual rz[3] = {Dual(z0[0]), Dual(z0[1]), Dual(z0[2])};
-                Dual vz[3] = {Dual(z0[3]), Dual(z0[4]), Dual(z0[5])};
-                vz[k].d = 1.0;
-                Dual az[3];
-                dual_ns::grav_accel(rz, vz, &dp, az);
-                for(int d = 0; d < 3; d++) { max_boost_sens = std::fmax(max_boost_sens, std::fabs(az[d].d)); }
-#else
-                double u0[3] = {0, 0, 0}, du[3] = {0, 0, 0}, a0[3] = {0}, da[3] = {0};
-                du[k] = 1.0;
-                __enzyme_fwddiff<void>((void *)boosted_accel, enzyme_const, z0, enzyme_const, z0 + 3, enzyme_dup, u0, du, enzyme_const, &p, enzyme_dup, a0, da);
-                for(int d = 0; d < 3; d++) { max_boost_sens = std::fmax(max_boost_sens, std::fabs(da[d])); }
-#endif
+                int i = (k + 1) % 3, j = (k + 2) % 3;
+                L0[k] = z0[i] * z0[3 + j] - z0[j] * z0[3 + i];
+                L1[k] = z1[i] * z1[3 + j] - z1[j] * z1[3 + i];
             }
-            rec("(c) Galilean boost invariance: da/du = 0 (Enzyme)", max_boost_sens, where);
+            rec("(c) angular momentum conserved: r1 x v1 = r0 x v0", relerr(L1, L0, 3), where);
         }
     }
     return cofactor_report(cfg);

@@ -53,21 +53,34 @@ cofactor run examples/kepler_symplectic/symplectic           # or 'cofactor subm
 
 In [`examples/kepler_symplectic/integrator.h`](examples/kepler_symplectic/integrator.h), a softened 2-body kick-drift-kick (`kdk_step`) routine claims three exact discretisation identities:
 1. **Conservative force:** $\mathbf{a}(\mathbf{r}) = -\nabla \Phi(\mathbf{r})$ for Plummer-softened gravity.
-2. **Symplectic phase-space map:** $M^T J M = J$ to round-off, where $M = \partial(\mathbf{r}_1, \mathbf{v}_1)/\partial(\mathbf{r}_0, \mathbf{v}_0)$ is differentiated directly through `kdk_step` by Enzyme.
-3. **Galilean boost invariance:** $\partial \mathbf{a}(\mathbf{r}, \mathbf{v} + \mathbf{u})/\partial \mathbf{u}\big|_{\mathbf{u}=0} = \mathbf{0}$.
+2. **Symplectic phase-space map:** $M^T J M = J$ to round-off, where $M = \partial(\mathbf{r}_1, \mathbf{v}_1)/\partial(\mathbf{r}_0, \mathbf{v}_0)$ is differentiated directly through `kdk_step` by AD.
+3. **Angular momentum:** $\mathbf{r}_1 \times \mathbf{v}_1 = \mathbf{r}_0 \times \mathbf{v}_0$ to round-off (central force).
 
-Under `planted_bug`, the closing kick evaluates gravity at the midpoint $\mathbf{r}_0 + \tfrac{1}{2}\Delta t\,\mathbf{v}_0$ instead of $\mathbf{r}_1$: a short trajectory test still looks smooth and second-order, so naive step tests miss the secular drift, whereas `cofactor` pinpoints the broken symplectic identity on a single call:
+Under `planted_bug`, the closing kick evaluates gravity at the predicted position $\mathbf{r}_0 + \Delta t\,\mathbf{v}_0$ instead of $\mathbf{r}_1$ (the $\tfrac{1}{2}\Delta t^2\,\mathbf{a}_0$ is missing). The scheme stays second-order accurate, so a convergence test passes (measured order 2.00 for both the clean and the bugged step), whereas `cofactor` shows the broken identities on a single call:
 
 ```
 0 finite primal step                                          n=6  max_rel=0.000e+00 | PASS (bar 1e-14)
-(a) conservative force: a(r) = -dPhi/dr (Enzyme)              n=6  max_rel=1.963e-16 | PASS (bar 1e-14)
-(b) symplectic Jacobian: M^T J M = J (Enzyme 6x6 map)         n=6  max_rel=2.418e-02 | FAIL (bar 1e-14)
-(c) Galilean boost invariance: da/du = 0 (Enzyme)             n=6  max_rel=0.000e+00 | PASS (bar 1e-15)
+(a) conservative force: a(r) = -dPhi/dr (AD)                  n=6  max_rel=1.321e-16 | PASS (bar 1e-14)
+(b) symplectic Jacobian: M^T J M = J (AD 6x6 map)             n=6  max_rel=1.821e+00 | FAIL (bar 1e-14)
+(c) angular momentum conserved: r1 x v1 = r0 x v0             n=6  max_rel=2.146e-01 | FAIL (bar 1e-14)
 ```
 
 Expected summary across both configurations: `clean` **PASS**, `planted_bug` **FAIL** (and `examples/c_cooling/cooling` provides a minimal plain-C Newton Jacobian check).
 
 For your own code: `cofactor init` at the project root, `cofactor new <check>`, edit the four files, `cofactor run <check>`. For C++17/20 Kokkos kernels (`KOKKOS_INLINE_FUNCTION`, `Kokkos::min/max/sqrt`), include [`lib/cofactor_kokkos.h`](lib/cofactor_kokkos.h) in `harness.cc` to differentiate host-side kernels without linking Kokkos.
+
+## Without Enzyme: the Dual backend
+Where no Enzyme plugin is configured (or the compiler is AppleClang), `ad_backend = auto` falls back to forward-mode dual
+numbers ([`lib/cofactor_dual.h`](lib/cofactor_dual.h)): the harness includes the copied code a second time with `double`
+re-typed to `cofactor::Dual`. This is a convenience for laptops and has limits that the Enzyme build does not have:
+- the differentiated code is a re-typed second compile of the copied text, not the binary that is checked in row 0 (its
+  primal values are bitwise those of the double code for `+ - * /`, which the tests check);
+- forward mode only: rows that need reverse mode are declared `not_run(...)`, print `NOT RUN` and make the run
+  INCOMPLETE (exit 2), never PASS;
+- code that does not survive the re-typing (`printf` of doubles, unions, `memcpy`, integer results of `std::min`) does
+  not compile; such checks set `dual_ad = no` and need Enzyme.
+
+Results meant for a paper or a pull request should come from the Enzyme build.
 
 ## What a run does
 1. **build** (optional recipe): an isolated build copy, e.g. with a test-only hook that dumps raw states from a real run;
@@ -76,7 +89,7 @@ For your own code: `cofactor init` at the project root, `cofactor new <check>`, 
    block that changed since the last run stops here (exit 3) until reviewed (`--accept`);
 4. **harness**: compiled with clang + Enzyme (`-ffp-contract=off`); row 0 shows the harness reproduces the code, then the
    derivative/identity rows; if Enzyme's reverse mode fails to compile, the forward-only build runs and the report says
-   `REVERSE SKIPPED`;
+   `REVERSE SKIPPED`; rows the build cannot evaluate are declared with `not_run()` and reported as `NOT RUN`;
 5. **report**: every row with its worst value and where it occurred, PASS/FAIL against `bars.txt`, exclusions counted.
    Exit 0 pass, 1 fail, 2 incomplete, 3 extraction error, 4 setup error.
 
@@ -93,7 +106,7 @@ submits the job, which runs frozen copies of cofactor and of the check.
 ## Examples
 | project | check | shows |
 |---|---|---|
-| `examples/kepler_symplectic` | `symplectic` | softened 2-body KDK integrator: $\mathbf{a} = -\nabla\Phi$, 6x6 symplectic Jacobian $M^T J M = J$, Galilean boost invariance, and a planted midpoint-kick bug |
+| `examples/kepler_symplectic` | `symplectic` | softened 2-body KDK integrator: $\mathbf{a} = -\nabla\Phi$, 6x6 symplectic Jacobian $M^T J M = J$, angular momentum conservation, and a planted second-order but non-symplectic kick bug |
 | `examples/c_cooling` | `cooling` | minimal plain-C check: hand `dLambda/dT` and implicit Newton `dR/dT` vs Enzyme |
 | `examples/gizmo` | `kernel` / `gravity_kernel` | real GIZMO SPH & gravity kernels (`mesh/kernel.h`): `dwk`, force/tidal/`dphi_dh`, Poisson consistency across all kernel shapes x dimensions |
 | `examples/gizmo` | `stella_cloud_wind_fb` | Stella molecular-cloud wind/SN coupling (`mechanical_fb_functions.h` + `mechanical_fb_cell_energy.h`): balanced mass-kernel shares, 32-slot metal & Type-Ia conservation, AD energy-rate & cold-ejecta invariance (`clean` PASS, double-dilution `planted_bug` FAIL) |

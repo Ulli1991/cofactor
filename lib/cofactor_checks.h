@@ -18,8 +18,13 @@ static std::map<std::string, Stat> g_stat;
 static inline void rec(const std::string &q, double err, const std::string &where)
 {
     Stat &s = g_stat[q]; s.n++;
+    if(std::isnan(s.max)) {return;}                     /* a NaN stays: later finite records never erase it */
     if(!(err <= s.max)) {s.max = err; s.where = where;} /* NaN is always recorded as the worst */
 }
+/* A row that could not be evaluated in this build (e.g. a reverse-mode row in a forward-only or Dual build). It is
+   printed as NOT RUN, satisfies its bar's presence requirement, is never a PASS, and makes the run INCOMPLETE (2). */
+static std::map<std::string, std::string> g_notrun;
+static inline void not_run(const std::string &q, const std::string &reason) {g_notrun[q] = reason;}
 /* Any non-finite input (NaN or +/-Inf) makes the error NaN so +/-Inf never cancels or divides out to 0.0 */
 static inline double relerr(const double *a, const double *b, int n) /* max|a-b| / max|b| */
 {
@@ -88,13 +93,15 @@ static inline const std::pair<std::string, double> *bar_for(const std::string &r
 }
 
 /* Prints every recorded row against its bar (longest matching prefix). Every bar active for this config must match at least
-   one row, so a check that did not run cannot pass silently. Returns: 0 pass, 1 fail, 2 forward-only build (incomplete). */
+   one row, so a check that did not run cannot pass silently. Returns: 0 pass, 1 fail, 2 incomplete (forward-only build
+   or rows declared not_run()). */
 static inline int cofactor_report(const std::string &label)
 {
 #ifdef FWD_ONLY
     rec("REVERSE SKIPPED: forward-only build (reverse-mode rows absent)", 0, "");
 #endif
     int pass = 0, fail = 0, unbarred = 0; long excl = 0;
+    for(const auto &kv : g_notrun) {g_stat.erase(kv.first);} /* declared not run wins over any record */
     for(const auto &kv : g_stat)
     {
         const Stat &s = kv.second;
@@ -112,24 +119,30 @@ static inline int cofactor_report(const std::string &label)
         else {unbarred++;}
         std::printf("%-92s n=%6ld max_rel=%.3e  at %s | %s\n", kv.first.c_str(), s.n, s.max, s.where.c_str(), v.c_str());
     }
+    for(const auto &kv : g_notrun)
+        std::printf("%-92s n=%6d max_rel=%9s  at  | NOT RUN (%s)\n", kv.first.c_str(), 0, "-", kv.second.c_str());
     for(const auto &b : g_bars)
     {
         bool hit = false;
         for(const auto &kv : g_stat)
             if(kv.first.compare(0, b.first.size(), b.first) == 0) {hit = true; break;}
+        for(const auto &kv : g_notrun)
+            if(kv.first.compare(0, b.first.size(), b.first) == 0) {hit = true; break;}
         if(!hit) {std::printf("cofactor: BAR WITHOUT ROW: %s (the check did not run)\n", b.first.c_str()); fail++;}
     }
 #ifdef FWD_ONLY
     const char *rev = "SKIPPED";
+#elif defined(COFACTOR_DUAL_AD)
+    const char *rev = "unavailable (Dual backend, forward only)";
 #else
     const char *rev = "run";
 #endif
-    std::printf("cofactor %s: %d PASS, %d FAIL, %d rows without bar, %ld records excluded, reverse mode %s\n",
-                label.c_str(), pass, fail, unbarred, excl, rev);
+    std::printf("cofactor %s: %d PASS, %d FAIL, %d NOT RUN, %d rows without bar, %ld records excluded, reverse mode %s\n",
+                label.c_str(), pass, fail, (int)g_notrun.size(), unbarred, excl, rev);
 #ifdef FWD_ONLY
     return fail ? 1 : 2;
 #else
-    return fail ? 1 : 0;
+    return fail ? 1 : (g_notrun.empty() ? 0 : 2);
 #endif
 }
 #endif

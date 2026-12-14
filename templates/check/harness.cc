@@ -26,5 +26,8 @@ int main(int argc, char **argv)
         rec("(2) Enzyme reverse = forward", fabs(r - d) / fmax(fabs(d), 1e-300), w);
 #endif
     }
+#ifdef FWD_ONLY
+    not_run("(2) Enzyme reverse = forward", "needs Enzyme reverse mode");
+#endif
     return cofactor_report("TODO_check_name");
 }

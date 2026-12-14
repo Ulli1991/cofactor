@@ -2,7 +2,7 @@
 // Claims:
 //   (1) Force is conservative: F(r) = -grad Phi(r) for Plummer-softened potential Phi(r) = -G M / sqrt(|r|^2 + eps^2).
 //   (2) Time-step map z -> z' is symplectic: M^T J M = J to machine precision, where M = d(r', v')/d(r, v).
-//   (3) Acceleration is invariant under a Galilean boost (r, v) -> (r + u*t, v + u).
+//   (3) The step conserves angular momentum L = r x v exactly (central force, kicks along r).
 #include <cmath>
 
 struct GravParams { double mu; double eps2; };
@@ -31,11 +31,11 @@ static void kdk_step(const double r0[3], const double v0[3], double dt, const Gr
         r1[k] = r0[k] + dt * vm[k];
     }
 #ifdef PLANT_NONSYMPLECTIC_BUG
-    /* subtle bug: closing kick mistakenly re-evaluates acceleration at midpoint r0 + 0.5*dt*v0 instead of r1
-       (still 2nd-order accurate in position for smooth orbits, so a naive short trajectory test misses it,
-       but breaks symplecticity M^T J M = J at O(dt^2) -> secular energy drift over 10^4 orbits!) */
-    double r_mid[3] = {r0[0] + 0.5 * dt * v0[0], r0[1] + 0.5 * dt * v0[1], r0[2] + 0.5 * dt * v0[2]};
-    grav_accel(r_mid, vm, p, a1);
+    /* planted bug: the closing kick evaluates the acceleration at the predicted position r0 + dt*v0, which lacks the
+       0.5*dt^2*a0 of r1. The scheme stays second-order accurate (a convergence test passes with order 2), but the
+       map is no longer symplectic and no longer conserves angular momentum. */
+    double r_pred[3] = {r0[0] + dt * v0[0], r0[1] + dt * v0[1], r0[2] + dt * v0[2]};
+    grav_accel(r_pred, vm, p, a1);
 #else
     grav_accel(r1, vm, p, a1);
 #endif

@@ -42,22 +42,23 @@ struct Dual {
     Dual &operator-=(const Dual &o) { v -= o.v; d -= o.d; return *this; }
     Dual &operator*=(const Dual &o) { d = d * o.v + v * o.d; v *= o.v; return *this; }
     Dual &operator/=(const Dual &o) {
-        double inv = 1.0 / o.v;
-        d = (d * o.v - v * o.d) * (inv * inv);
-        v *= inv;
+        v /= o.v;
+        d = (d - v * o.d) / o.v;
         return *this;
     }
     Dual &operator+=(double s) { v += s; return *this; }
     Dual &operator-=(double s) { v -= s; return *this; }
     Dual &operator*=(double s) { v *= s; d *= s; return *this; }
-    Dual &operator/=(double s) { double inv = 1.0 / s; v *= inv; d *= inv; return *this; }
+    Dual &operator/=(double s) { v /= s; d /= s; return *this; }
 };
 
 constexpr inline Dual operator+(const Dual &a, const Dual &b) { return Dual(a.v + b.v, a.d + b.d); }
 constexpr inline Dual operator-(const Dual &a, const Dual &b) { return Dual(a.v - b.v, a.d - b.d); }
 constexpr inline Dual operator*(const Dual &a, const Dual &b) { return Dual(a.v * b.v, a.d * b.v + a.v * b.d); }
 constexpr inline Dual operator/(const Dual &a, const Dual &b) {
-    return Dual(a.v / b.v, (a.d * b.v - a.v * b.d) / (b.v * b.v));
+    /* primal is the plain IEEE division (bitwise what the double code computes); the derivative is written as
+       (a' - q b') / b so that it neither overflows nor underflows through b*b */
+    return Dual(a.v / b.v, (a.d - (a.v / b.v) * b.d) / b.v);
 }
 
 template <typename S, typename = typename std::enable_if<std::is_arithmetic<S>::value>::type>
@@ -73,11 +74,10 @@ constexpr inline Dual operator*(const Dual &a, S b) { double sb = static_cast<do
 template <typename S, typename = typename std::enable_if<std::is_arithmetic<S>::value>::type>
 constexpr inline Dual operator*(S a, const Dual &b) { double sa = static_cast<double>(a); return Dual(sa * b.v, sa * b.d); }
 template <typename S, typename = typename std::enable_if<std::is_arithmetic<S>::value>::type>
-constexpr inline Dual operator/(const Dual &a, S b) { double inv = 1.0 / static_cast<double>(b); return Dual(a.v * inv, a.d * inv); }
+constexpr inline Dual operator/(const Dual &a, S b) { return Dual(a.v / static_cast<double>(b), a.d / static_cast<double>(b)); }
 template <typename S, typename = typename std::enable_if<std::is_arithmetic<S>::value>::type>
 constexpr inline Dual operator/(S a, const Dual &b) {
-    double sa = static_cast<double>(a);
-    return Dual(sa / b.v, -sa * b.d / (b.v * b.v));
+    return Dual(static_cast<double>(a) / b.v, -(static_cast<double>(a) / b.v) * b.d / b.v);
 }
 
 /* Comparisons follow IEEE-754 primal values (exact piecewise branch selection matching Enzyme primal execution). */

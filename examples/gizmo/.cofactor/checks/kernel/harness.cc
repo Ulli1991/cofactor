@@ -63,10 +63,11 @@ int main(int argc, char **argv)
 #if !defined(FWD_ONLY) && !defined(COFACTOR_DUAL_AD)
             double rv = __enzyme_autodiff<double>((void *)wk_of_u, u, enzyme_const, hinv3, enzyme_const, hinv4);
             rec("(k) Enzyme reverse = forward on wk(u)", fabs(rv - fw) / (KERNEL_NORM * hinv3), w); /* d(wk)/du carries KERNEL_NORM hinv3 */
-#elif defined(COFACTOR_DUAL_AD)
-            rec("(k) Enzyme reverse = forward on wk(u)", 0.0, w);
 #endif
         }
     }
+#if defined(FWD_ONLY) || defined(COFACTOR_DUAL_AD)
+    not_run("(k) Enzyme reverse = forward on wk(u)", "needs Enzyme reverse mode");
+#endif
     return cofactor_report("example_kernel");
 }

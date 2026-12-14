@@ -413,10 +413,10 @@ def do_harness(S, T, cfg, src, accept=False):
     rc = sh(S, f"COFACTOR_BARS={shlex.quote(str(bars))} {shlex.quote(str(W / 'harness_bin'))} {args}", W / "results.txt",
             timeout=int(tval(T, cfg, "harness_timeout", "3600")), harness=True)
     res_text = Path(W / "results.txt").read_text(errors="replace")
-    if rc == 2 and "REVERSE SKIPPED:" not in res_text:
-        rc = 4  # never allow an unexpected exit 2 (e.g. setup/dump failure) to impersonate FWD_ONLY INCOMPLETE
+    if rc == 2 and "| NOT RUN" not in res_text:
+        rc = 4  # never allow an unexpected exit 2 (e.g. setup/dump failure) to impersonate INCOMPLETE
     res = res_text.split("\n")
-    summ = [l for l in res if l.startswith("cofactor ") or "| FAIL" in l or "BAR WITHOUT ROW" in l]
+    summ = [l for l in res if l.startswith("cofactor ") or "| FAIL" in l or "| NOT RUN" in l or "BAR WITHOUT ROW" in l]
     print("\n".join(summ) if summ else tail(W / "results.txt"))
     mode_note = " (Dual AD)" if backend == "dual" else (" (forward-only build)" if fwd else "")
     print(f"harness {cfg}: {WORD.get(rc, f'exit {rc}')}{mode_note}, results {W / 'results.txt'}")

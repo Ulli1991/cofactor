@@ -93,36 +93,78 @@ static inline const std::pair<std::string, double> *bar_for(const std::string &r
 }
 
 /* Prints every recorded row against its bar (longest matching prefix). Every bar active for this config must match at least
-   one row, so a check that did not run cannot pass silently. Returns: 0 pass, 1 fail, 2 incomplete (forward-only build
-   or rows declared not_run()). */
+   one row, so a check that did not run cannot pass silently. Exclusions can be bounded in bars.txt via:
+     - "<max_count> [@tag] EXCLUDED:" (or "EXCLUDED: <reason prefix>") to bound the excluded record count s.n <= max_count,
+     - "<max_frac>  [@tag] EXCLUDED_FRACTION" to bound excluded / (max_evaluated_row_n + excluded) <= max_frac.
+   Returns: 0 pass, 1 fail, 2 incomplete (forward-only build or rows declared not_run()). */
 static inline int cofactor_report(const std::string &label)
 {
 #ifdef FWD_ONLY
     rec("REVERSE SKIPPED: forward-only build (reverse-mode rows absent)", 0, "");
 #endif
-    int pass = 0, fail = 0, unbarred = 0; long excl = 0;
+    int pass = 0, fail = 0, unbarred = 0; long excl = 0, max_eval_n = 0;
     for(const auto &kv : g_notrun) {g_stat.erase(kv.first);} /* declared not run wins over any record */
     for(const auto &kv : g_stat)
     {
+        if(kv.first.compare(0, 9, "EXCLUDED:") == 0) {excl += kv.second.n;}
+        else if(kv.first.compare(0, 16, "REVERSE SKIPPED:") != 0 && kv.first.compare(0, 17, "EXCLUDED_FRACTION") != 0)
+        {
+            if(kv.second.n > max_eval_n) {max_eval_n = kv.second.n;}
+        }
+    }
+    bool want_excl_frac = false;
+    for(const auto &b : g_bars)
+        if(std::string("EXCLUDED_FRACTION").compare(0, b.first.size(), b.first) == 0) {want_excl_frac = true; break;}
+    if(want_excl_frac)
+    {
+        double denom = static_cast<double>(max_eval_n + excl);
+        double frac = (denom > 0.0) ? (static_cast<double>(excl) / denom) : (excl > 0 ? 1.0 : 0.0);
+        char where_buf[64];
+        std::snprintf(where_buf, sizeof(where_buf), "%ld/%ld", excl, max_eval_n + excl);
+        Stat &sf = g_stat["EXCLUDED_FRACTION"];
+        sf.n = excl; sf.max = frac; sf.where = where_buf;
+    }
+    for(const auto &kv : g_stat)
+    {
         const Stat &s = kv.second;
-        if(kv.first.compare(0, 9, "EXCLUDED:") == 0) {excl += s.n;}
         const auto *b = bar_for(kv.first);
         std::string v = "-";
         if(kv.first.compare(0, 16, "REVERSE SKIPPED:") == 0) {v = "NOT RUN";}
-        else if(kv.first.compare(0, 9, "EXCLUDED:") == 0) {v = "excluded";}
+        else if(kv.first.compare(0, 9, "EXCLUDED:") == 0)
+        {
+            if(b)
+            {
+                bool ok = (static_cast<double>(s.n) <= b->second);
+                char buf[64]; std::snprintf(buf, sizeof(buf), "excluded (%s, max %.0f)", ok ? "PASS" : "FAIL", b->second);
+                v = buf; if(ok) {pass++;} else {fail++;}
+            }
+            else {v = "excluded";}
+        }
         else if(b)
         {
             bool ok = (s.max <= b->second); /* false for NaN */
-            char buf[64]; std::snprintf(buf, sizeof(buf), "%s (bar %.0e)", ok ? "PASS" : "FAIL", b->second);
+            char buf[64]; std::snprintf(buf, sizeof(buf), "%s (bar %.3g)", ok ? "PASS" : "FAIL", b->second);
+            if(kv.first != "EXCLUDED_FRACTION") {std::snprintf(buf, sizeof(buf), "%s (bar %.0e)", ok ? "PASS" : "FAIL", b->second);}
             v = buf; if(ok) {pass++;} else {fail++;}
         }
         else {unbarred++;}
         std::printf("%-92s n=%6ld max_rel=%.3e  at %s | %s\n", kv.first.c_str(), s.n, s.max, s.where.c_str(), v.c_str());
     }
+    /* Check any generic "EXCLUDED:" bar against the total excluded count across all exclusion reasons */
+    const std::pair<std::string, double> *total_excl_bar = nullptr;
+    for(const auto &b : g_bars)
+        if(b.first == "EXCLUDED:" && (!total_excl_bar || b.first.size() > total_excl_bar->first.size()))
+            total_excl_bar = &b;
+    if(total_excl_bar && static_cast<double>(excl) > total_excl_bar->second)
+    {
+        std::printf("cofactor: EXCLUDED TOTAL %ld exceeds bar %.0f | FAIL\n", excl, total_excl_bar->second);
+        fail++;
+    }
     for(const auto &kv : g_notrun)
         std::printf("%-92s n=%6d max_rel=%9s  at  | NOT RUN (%s)\n", kv.first.c_str(), 0, "-", kv.second.c_str());
     for(const auto &b : g_bars)
     {
+        if(b.first.compare(0, 9, "EXCLUDED:") == 0) {continue;} /* upper bound on exclusions: 0 exclusions satisfies it */
         bool hit = false;
         for(const auto &kv : g_stat)
             if(kv.first.compare(0, b.first.size(), b.first) == 0) {hit = true; break;}

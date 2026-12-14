@@ -66,6 +66,41 @@ int main()
     rec("(1) check", 0, "x"); rec("info: unbarred", 1e3, "x"); exclude("reached an abort path", "y");
     expect("unbarred rows and exclusions are not judged", cofactor_report("t"), PASS_CODE);
 
+    /* Bounded exclusions: count bar on EXCLUDED:, fraction bar on EXCLUDED_FRACTION, and 100%-excluded guard */
+    reset(); b = bars_file("1e-12 (1)\n2 EXCLUDED:\n"); load_bars(b.c_str(), "cfg");
+    rec("(1) check", 0, "x");
+    expect("exclusion count bar satisfied when zero exclusions", cofactor_report("t"), PASS_CODE);
+
+    reset(); b = bars_file("1e-12 (1)\n2 EXCLUDED:\n"); load_bars(b.c_str(), "cfg");
+    rec("(1) check", 0, "x"); exclude("abort path", "y1"); exclude("abort path", "y2");
+    expect("exclusion count within bar passes", cofactor_report("t"), PASS_CODE);
+
+    reset(); b = bars_file("1e-12 (1)\n2 EXCLUDED:\n"); load_bars(b.c_str(), "cfg");
+    rec("(1) check", 0, "x"); exclude("abort path", "y1"); exclude("abort path", "y2"); exclude("abort path", "y3");
+    expect("exclusion count above bar fails", cofactor_report("t"), 1);
+
+    reset(); b = bars_file("1e-12 (1)\n2 EXCLUDED:\n"); load_bars(b.c_str(), "cfg");
+    rec("(1) check", 0, "x"); exclude("abort path", "y1"); exclude("warn path", "y2"); exclude("other path", "y3");
+    expect("total exclusion count across multiple reasons above bar fails", cofactor_report("t"), 1);
+
+    reset(); b = bars_file("1e-12 (1)\n"); load_bars(b.c_str(), "cfg");
+    exclude("all samples excluded", "y1"); exclude("all samples excluded", "y2");
+    expect("100% excluded with barred row fails", cofactor_report("t"), 1);
+
+    reset(); b = bars_file("1e-12 (1)\n0.25 EXCLUDED_FRACTION\n"); load_bars(b.c_str(), "cfg");
+    for(int i = 0; i < 8; i++) { rec("(1) check", 0, "x"); }
+    exclude("rare edge", "y1"); exclude("rare edge", "y2"); /* 2 / (8 + 2) = 0.20 <= 0.25 */
+    expect("excluded fraction within bar passes", cofactor_report("t"), PASS_CODE);
+
+    reset(); b = bars_file("1e-12 (1)\n0.25 EXCLUDED_FRACTION\n"); load_bars(b.c_str(), "cfg");
+    rec("(1) check", 0, "x"); /* 9 / (1 + 9) = 0.90 > 0.25 */
+    for(int i = 0; i < 9; i++) { exclude("nearly all samples excluded", "y"); }
+    expect("excluded fraction above bar fails", cofactor_report("t"), 1);
+
+    reset(); b = bars_file("1e-12 (1)\n0.25 EXCLUDED_FRACTION\n"); load_bars(b.c_str(), "cfg");
+    for(int i = 0; i < 5; i++) { rec("(1) check", 0, "x"); } /* 0 / 5 = 0.0 <= 0.25 (even with zero exclude() calls) */
+    expect("excluded fraction bar satisfied when zero exclusions", cofactor_report("t"), PASS_CODE);
+
     reset(); b = bars_file("1e-12 (1)\n1e-6 (1) long\n"); load_bars(b.c_str(), "cfg");
     rec("(1) long prefix row", 1e-8, "x"); rec("(1) short", 1e-14, "x");
     expect("longest matching prefix wins", cofactor_report("t"), PASS_CODE);

@@ -10,7 +10,7 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
-#include "cofactor_enzyme.h"
+#include "cofactor_ad.h"
 #include "cofactor_checks.h"
 #include "ext_kernel_defs.h"
 namespace primal_ns {
@@ -22,6 +22,9 @@ namespace dual_ns {
 #include "ext_kernel_fun.h"
 #undef double
 }
+namespace ad_ns = dual_ns;
+#else
+namespace ad_ns = primal_ns;
 #endif
 using primal_ns::kernel_gravity;
 using primal_ns::kernel_main;
@@ -42,13 +45,14 @@ int main(int argc, char **argv)
     for(double u : us)
     {
         char w[64]; snprintf(w, sizeof(w), "%s u=%.6f", cfg.c_str(), u);
-#ifdef COFACTOR_DUAL_AD
-        double dphi = dual_ns::kernel_gravity(Dual(u, 1.0), Dual(1.0), Dual(1.0), -1).d;
-        double dm1  = dual_ns::kernel_gravity(Dual(u, 1.0), Dual(1.0), Dual(1.0), 1).d;
-#else
-        double dphi = __enzyme_fwddiff<double>((void *)phi, u, 1.0);
-        double dm1 = __enzyme_fwddiff<double>((void *)m1, u, 1.0);
-#endif
+        double dphi = cofactor::fwd_deriv(
+            [](double x) { return primal_ns::kernel_gravity(x, 1.0, 1.0, -1); },
+            [](cofactor::ADScalar x) { return ad_ns::kernel_gravity(x, cofactor::ADScalar(1.0), cofactor::ADScalar(1.0), -1); },
+            u);
+        double dm1 = cofactor::fwd_deriv(
+            [](double x) { return primal_ns::kernel_gravity(x, 1.0, 1.0, 1); },
+            [](cofactor::ADScalar x) { return ad_ns::kernel_gravity(x, cofactor::ADScalar(1.0), cofactor::ADScalar(1.0), 1); },
+            u);
         double a1 = m1(u), b1 = dphi / u;
         rec("(g1) mode 1 = (1/u) dphi/du", fabs(a1 - b1) / fmax(fabs(b1), 1e-3 * s1), w);
         double a2 = g(u, 2), b2 = -dm1 / u;

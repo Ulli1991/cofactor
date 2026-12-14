@@ -13,8 +13,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include "cofactor_ad.h"
 #include "cofactor_checks.h"
-#include "cofactor_enzyme.h"
 #include "cofactor_kokkos.h"
 
 namespace Kokkos {
@@ -37,25 +37,6 @@ struct Vec3 {
 static inline int wakeup_flag_from_timebin(short int b) { return (int)b + 1; }
 
 #include "ext_kernel_defs.h"
-
-/* Instantiate the verbatim GIZMO Stella cloud kernels over double (primal / Enzyme) and Dual (COFACTOR_DUAL_AD). */
-#define INSTANTIATE_STELLA_MECHFB(NS, REAL)                                                                             \
-namespace NS {                                                                                                          \
-typedef REAL MyDouble;                                                                                                  \
-typedef REAL MyFloat;                                                                                                   \
-struct NlrCommonScalars { REAL cf_atime, cf_a2inv, cf_a3inv; };                                                         \
-struct particle_data {                                                                                                  \
-    int Type;                                                                                                           \
-    short int TimeBin;                                                                                                  \
-    REAL Mass, KernelRadius;                                                                                            \
-    REAL Pos[3], Vel[3], dp[3];                                                                                         \
-    REAL Metallicity[NUM_METAL_SPECIES];                                                                                \
-};                                                                                                                      \
-struct gas_cell_data {                                                                                                  \
-    REAL Density, InternalEnergy, InternalEnergyPred;                                                                   \
-    REAL VelPred[3];                                                                                                    \
-};                                                                                                                      \
-}
 
 namespace primal_ns {
 typedef double MyDouble;
@@ -81,90 +62,6 @@ struct gas_cell_data {
 #endif
 #include "ext_mechfb_structs.h"
 #include "ext_mechfb_kernels.h"
-
-/* Complete Stella 3-pass coupling (-2 -> -1 -> loop_iteration) + host scatter (mechanical_fb.cc:230-303). */
-static void run_stella_deposit(
-    int loop_iteration, /* 1 = continuous thermal stellar wind / AGB; 0 = SN / Type Ia */
-    int n_gas,
-    MechFBLocalIn loc,
-    const MechFBCallScalars &sc,
-    particle_data *P,
-    gas_cell_data *CellP,
-    MechFBOut *out_final,
-    MechFBGasDelta *gd)
-{
-    std::memset(gd, 0, sizeof(MechFBGasDelta) * (std::size_t)n_gas);
-    for(int k = 0; k < AREA_WEIGHTED_SUM_ELEMENTS; k++) { loc.Area_weighted_sum[k] = 0.0; }
-
-    /* Pass -2: kernel weights & weighted mean direction */
-    MechFBSourceMode m_m2{};
-    mechanical_fb_per_source_setup(loc, -2, sc, m_m2);
-    MechFBOut out_m2{};
-    for(int j = 0; j < n_gas; j++) {
-        Vec3<double> dp = {{loc.Pos[0] - P[j].Pos[0], loc.Pos[1] - P[j].Pos[1], loc.Pos[2] - P[j].Pos[2]}};
-        double r2 = dp[0] * dp[0] + dp[1] * dp[1] + dp[2] * dp[2];
-        mechanical_fb_pair_kernel(loc, m_m2, -2, j, P, CellP, sc, gd, nullptr, n_gas, n_gas, dp, r2, out_m2);
-    }
-    for(int k = 0; k < 7; k++) { loc.Area_weighted_sum[k] = out_m2.Area_weighted_sum[k]; }
-
-    /* Pass -1: balanced direction norms |w (r - m)| and relative-velocity moments */
-    MechFBSourceMode m_m1{};
-    mechanical_fb_per_source_setup(loc, -1, sc, m_m1);
-    MechFBOut out_m1{};
-    for(int j = 0; j < n_gas; j++) {
-        Vec3<double> dp = {{loc.Pos[0] - P[j].Pos[0], loc.Pos[1] - P[j].Pos[1], loc.Pos[2] - P[j].Pos[2]}};
-        double r2 = dp[0] * dp[0] + dp[1] * dp[1] + dp[2] * dp[2];
-        mechanical_fb_pair_kernel(loc, m_m1, -1, j, P, CellP, sc, gd, nullptr, n_gas, n_gas, dp, r2, out_m1);
-    }
-    for(int k = 7; k < AREA_WEIGHTED_SUM_ELEMENTS; k++) { loc.Area_weighted_sum[k] = out_m1.Area_weighted_sum[k]; }
-
-    /* Pass >= 0: actual mass, metal, momentum & thermal residual coupling */
-    MechFBSourceMode m_0{};
-    mechanical_fb_per_source_setup(loc, loop_iteration, sc, m_0);
-    std::memset(out_final, 0, sizeof(MechFBOut));
-    for(int j = 0; j < n_gas; j++) {
-        Vec3<double> dp = {{loc.Pos[0] - P[j].Pos[0], loc.Pos[1] - P[j].Pos[1], loc.Pos[2] - P[j].Pos[2]}};
-        double r2 = dp[0] * dp[0] + dp[1] * dp[1] + dp[2] * dp[2];
-        mechanical_fb_pair_kernel(loc, m_0, loop_iteration, j, P, CellP, sc, gd, nullptr, n_gas, n_gas, dp, r2, *out_final);
-    }
-
-    /* Host scatter (verbatim Stella arm from mechanical_fb.cc:230-303) */
-    for(int j = 0; j < n_gas; j++) {
-        if(gd[j].N_injected <= 0) { continue; }
-        double m0 = P[j].Mass, dm = gd[j].m_injected, mf = m0 + dm;
-        for(int k = 0; k < NUM_METAL_SPECIES; k++) {
-            P[j].Metallicity[k] = (m0 / mf) * P[j].Metallicity[k] + (1.0 / mf) * gd[j].Z_injected[k];
-        }
-        P[j].Mass = mf;
-        CellP[j].InternalEnergy *= m0 / mf;
-        CellP[j].InternalEnergyPred *= m0 / mf;
-        double dTE = gd[j].TE_injected;
-        {
-            double p0_2 = 0, pf_2 = 0;
-            for(int k = 0; k < 3; k++) {
-                double p0_k = m0 * P[j].Vel[k] / sc.common.cf_atime;
-                double pf_k = p0_k + gd[j].p_injected[k];
-                p0_2 += p0_k * p0_k;
-                pf_2 += pf_k * pf_k;
-            }
-            dTE += gd[j].KE_injected - (pf_2 / (2.0 * mf) - p0_2 / (2.0 * m0));
-        }
-        if(mechfb_cell_takes_deposit(dTE, dm)) {
-            double dU = mechfb_cell_dU(m0, mf, dm, CellP[j].InternalEnergy, &dTE);
-            CellP[j].InternalEnergyPred = mechfb_cell_u_pred_after(CellP[j].InternalEnergyPred, dU, dTE, m0, mf);
-            CellP[j].InternalEnergy += dU;
-        }
-        double dKE = gd[j].KE_injected;
-        if(dKE != 0 || gd[j].p_injected[0] != 0 || gd[j].p_injected[1] != 0 || gd[j].p_injected[2] != 0) {
-            for(int k = 0; k < 3; k++) {
-                double dv = (-dm / mf) * P[j].Vel[k] + (1.0 / mf) * gd[j].p_injected[k] * sc.common.cf_atime;
-                P[j].Vel[k] += dv;
-                CellP[j].VelPred[k] += dv;
-                P[j].dp[k] += gd[j].p_injected[k] * sc.common.cf_atime;
-            }
-        }
-    }
-}
 } // namespace primal_ns
 
 #ifdef COFACTOR_DUAL_AD
@@ -193,78 +90,93 @@ struct gas_cell_data {
 #endif
 #include "ext_mechfb_structs.h"
 #include "ext_mechfb_kernels.h"
+#undef double
+} // namespace dual_ns
+namespace ad_ns = dual_ns;
+#else
+namespace ad_ns = primal_ns;
+#endif
 
-static void run_stella_deposit(
-    int loop_iteration,
+/* Complete Stella 3-pass coupling (-2 -> -1 -> loop_iteration) + host scatter (mechanical_fb.cc:230-303),
+   parameterised over namespace traits so primal_ns and ad_ns share a single implementation. */
+template <typename Real, typename LocalIn, typename CallScalars, typename PData, typename CData, typename Out, typename GasDelta, typename PairSetup, typename PairKernel, typename TakesDep, typename CellDU, typename CellUPred>
+static void run_stella_deposit_impl(
+    int loop_iteration, /* 1 = continuous thermal stellar wind / AGB; 0 = SN / Type Ia */
     int n_gas,
-    MechFBLocalIn loc,
-    const MechFBCallScalars &sc,
-    particle_data *P,
-    gas_cell_data *CellP,
-    MechFBOut *out_final,
-    MechFBGasDelta *gd)
+    LocalIn loc,
+    const CallScalars &sc,
+    PData *P,
+    CData *CellP,
+    Out *out_final,
+    GasDelta *gd,
+    PairSetup setup_fn,
+    PairKernel pair_fn,
+    TakesDep takes_fn,
+    CellDU du_fn,
+    CellUPred upred_fn)
 {
-    for(int j = 0; j < n_gas; j++) { gd[j] = MechFBGasDelta{}; }
-    for(int k = 0; k < AREA_WEIGHTED_SUM_ELEMENTS; k++) { loc.Area_weighted_sum[k] = 0.0; }
+    for(int j = 0; j < n_gas; j++) { gd[j] = GasDelta{}; }
+    for(int k = 0; k < AREA_WEIGHTED_SUM_ELEMENTS; k++) { loc.Area_weighted_sum[k] = Real(0.0); }
 
-    MechFBSourceMode m_m2{};
-    mechanical_fb_per_source_setup(loc, -2, sc, m_m2);
-    MechFBOut out_m2{};
-    for(int j = 0; j < n_gas; j++) {
-        Vec3<double> dp = {{loc.Pos[0] - P[j].Pos[0], loc.Pos[1] - P[j].Pos[1], loc.Pos[2] - P[j].Pos[2]}};
-        double r2 = dp[0] * dp[0] + dp[1] * dp[1] + dp[2] * dp[2];
-        mechanical_fb_pair_kernel(loc, m_m2, -2, j, P, CellP, sc, gd, nullptr, n_gas, n_gas, dp, r2, out_m2);
-    }
+    /* Pass -2: kernel weights & weighted mean direction */
+    decltype(auto) m_m2 = typename std::decay<decltype(loc)>::type{};
+    (void)m_m2;
+    auto run_pass = [&](int mode, Out &out_p) {
+        using SourceMode = typename std::conditional<std::is_same<Real, double>::value,
+                                                     primal_ns::MechFBSourceMode,
+                                                     ad_ns::MechFBSourceMode>::type;
+        SourceMode sm{};
+        setup_fn(loc, mode, sc, sm);
+        for(int j = 0; j < n_gas; j++) {
+            Vec3<Real> dp = {{loc.Pos[0] - P[j].Pos[0], loc.Pos[1] - P[j].Pos[1], loc.Pos[2] - P[j].Pos[2]}};
+            Real r2 = dp[0] * dp[0] + dp[1] * dp[1] + dp[2] * dp[2];
+            pair_fn(loc, sm, mode, j, P, CellP, sc, gd, nullptr, n_gas, n_gas, dp, r2, out_p);
+        }
+    };
+
+    Out out_m2{};
+    run_pass(-2, out_m2);
     for(int k = 0; k < 7; k++) { loc.Area_weighted_sum[k] = out_m2.Area_weighted_sum[k]; }
 
-    MechFBSourceMode m_m1{};
-    mechanical_fb_per_source_setup(loc, -1, sc, m_m1);
-    MechFBOut out_m1{};
-    for(int j = 0; j < n_gas; j++) {
-        Vec3<double> dp = {{loc.Pos[0] - P[j].Pos[0], loc.Pos[1] - P[j].Pos[1], loc.Pos[2] - P[j].Pos[2]}};
-        double r2 = dp[0] * dp[0] + dp[1] * dp[1] + dp[2] * dp[2];
-        mechanical_fb_pair_kernel(loc, m_m1, -1, j, P, CellP, sc, gd, nullptr, n_gas, n_gas, dp, r2, out_m1);
-    }
+    /* Pass -1: balanced direction norms |w (r - m)| and relative-velocity moments */
+    Out out_m1{};
+    run_pass(-1, out_m1);
     for(int k = 7; k < AREA_WEIGHTED_SUM_ELEMENTS; k++) { loc.Area_weighted_sum[k] = out_m1.Area_weighted_sum[k]; }
 
-    MechFBSourceMode m_0{};
-    mechanical_fb_per_source_setup(loc, loop_iteration, sc, m_0);
-    *out_final = MechFBOut{};
-    for(int j = 0; j < n_gas; j++) {
-        Vec3<double> dp = {{loc.Pos[0] - P[j].Pos[0], loc.Pos[1] - P[j].Pos[1], loc.Pos[2] - P[j].Pos[2]}};
-        double r2 = dp[0] * dp[0] + dp[1] * dp[1] + dp[2] * dp[2];
-        mechanical_fb_pair_kernel(loc, m_0, loop_iteration, j, P, CellP, sc, gd, nullptr, n_gas, n_gas, dp, r2, *out_final);
-    }
+    /* Pass >= 0: actual mass, metal, momentum & thermal residual coupling */
+    *out_final = Out{};
+    run_pass(loop_iteration, *out_final);
 
+    /* Host scatter (verbatim Stella arm from mechanical_fb.cc:230-303) */
     for(int j = 0; j < n_gas; j++) {
         if(gd[j].N_injected <= 0) { continue; }
-        double m0 = P[j].Mass, dm = gd[j].m_injected, mf = m0 + dm;
+        Real m0 = P[j].Mass, dm = gd[j].m_injected, mf = m0 + dm;
         for(int k = 0; k < NUM_METAL_SPECIES; k++) {
             P[j].Metallicity[k] = (m0 / mf) * P[j].Metallicity[k] + (1.0 / mf) * gd[j].Z_injected[k];
         }
         P[j].Mass = mf;
         CellP[j].InternalEnergy *= m0 / mf;
         CellP[j].InternalEnergyPred *= m0 / mf;
-        double dTE = gd[j].TE_injected;
+        Real dTE = gd[j].TE_injected;
         {
-            double p0_2 = 0, pf_2 = 0;
+            Real p0_2 = Real(0.0), pf_2 = Real(0.0);
             for(int k = 0; k < 3; k++) {
-                double p0_k = m0 * P[j].Vel[k] / sc.common.cf_atime;
-                double pf_k = p0_k + gd[j].p_injected[k];
+                Real p0_k = m0 * P[j].Vel[k] / sc.common.cf_atime;
+                Real pf_k = p0_k + gd[j].p_injected[k];
                 p0_2 += p0_k * p0_k;
                 pf_2 += pf_k * pf_k;
             }
             dTE += gd[j].KE_injected - (pf_2 / (2.0 * mf) - p0_2 / (2.0 * m0));
         }
-        if(mechfb_cell_takes_deposit(dTE, dm)) {
-            double dU = mechfb_cell_dU(m0, mf, dm, CellP[j].InternalEnergy, &dTE);
-            CellP[j].InternalEnergyPred = mechfb_cell_u_pred_after(CellP[j].InternalEnergyPred, dU, dTE, m0, mf);
+        if(takes_fn(dTE, dm)) {
+            Real dU = du_fn(m0, mf, dm, CellP[j].InternalEnergy, &dTE);
+            CellP[j].InternalEnergyPred = upred_fn(CellP[j].InternalEnergyPred, dU, dTE, m0, mf);
             CellP[j].InternalEnergy += dU;
         }
-        double dKE = gd[j].KE_injected;
+        Real dKE = gd[j].KE_injected;
         if(dKE != 0 || gd[j].p_injected[0] != 0 || gd[j].p_injected[1] != 0 || gd[j].p_injected[2] != 0) {
             for(int k = 0; k < 3; k++) {
-                double dv = (-dm / mf) * P[j].Vel[k] + (1.0 / mf) * gd[j].p_injected[k] * sc.common.cf_atime;
+                Real dv = (-dm / mf) * P[j].Vel[k] + (1.0 / mf) * gd[j].p_injected[k] * sc.common.cf_atime;
                 P[j].Vel[k] += dv;
                 CellP[j].VelPred[k] += dv;
                 P[j].dp[k] += gd[j].p_injected[k] * sc.common.cf_atime;
@@ -272,9 +184,46 @@ static void run_stella_deposit(
         }
     }
 }
-#undef double
-} // namespace dual_ns
-#endif
+
+struct PrimalBackend {
+    using Real = double;
+    using CallScalars = primal_ns::MechFBCallScalars;
+    using LocalIn = primal_ns::MechFBLocalIn;
+    using PData = primal_ns::particle_data;
+    using CData = primal_ns::gas_cell_data;
+    using Out = primal_ns::MechFBOut;
+    using GasDelta = primal_ns::MechFBGasDelta;
+    static void deposit(int loop_iter, int n_gas, LocalIn loc, const CallScalars &sc, PData *P, CData *C, Out *out, GasDelta *gd) {
+        run_stella_deposit_impl<Real>(loop_iter, n_gas, loc, sc, P, C, out, gd,
+            primal_ns::mechanical_fb_per_source_setup,
+            [](const auto &l, const auto &sm, int m, int j, auto *p, auto *c, const auto &s, auto *g, std::nullptr_t, int ng, int ng2, const auto &dp, auto r2, auto &o) {
+                primal_ns::mechanical_fb_pair_kernel(l, sm, m, j, p, c, s, g, nullptr, ng, ng2, dp, r2, o);
+            },
+            primal_ns::mechfb_cell_takes_deposit,
+            primal_ns::mechfb_cell_dU,
+            primal_ns::mechfb_cell_u_pred_after);
+    }
+};
+
+struct ADBackend {
+    using Real = cofactor::ADScalar;
+    using CallScalars = ad_ns::MechFBCallScalars;
+    using LocalIn = ad_ns::MechFBLocalIn;
+    using PData = ad_ns::particle_data;
+    using CData = ad_ns::gas_cell_data;
+    using Out = ad_ns::MechFBOut;
+    using GasDelta = ad_ns::MechFBGasDelta;
+    static void deposit(int loop_iter, int n_gas, LocalIn loc, const CallScalars &sc, PData *P, CData *C, Out *out, GasDelta *gd) {
+        run_stella_deposit_impl<Real>(loop_iter, n_gas, loc, sc, P, C, out, gd,
+            ad_ns::mechanical_fb_per_source_setup,
+            [](const auto &l, const auto &sm, int m, int j, auto *p, auto *c, const auto &s, auto *g, std::nullptr_t, int ng, int ng2, const auto &dp, auto r2, auto &o) {
+                ad_ns::mechanical_fb_pair_kernel(l, sm, m, j, p, c, s, g, nullptr, ng, ng2, dp, r2, o);
+            },
+            ad_ns::mechfb_cell_takes_deposit,
+            ad_ns::mechfb_cell_dU,
+            ad_ns::mechfb_cell_u_pred_after);
+    }
+};
 
 /* Asymmetric 6-cell Stella molecular-cloud neighborhood (n_H ~ 10^2-10^4 cm^-3, T ~ 20-8000 K, turbulent shear). */
 static constexpr int NGAS = 6;
@@ -315,94 +264,102 @@ static CloudSetup make_stella_cloud()
     return c;
 }
 
-static primal_ns::MechFBCallScalars make_scalars_primal()
+template <typename Backend>
+static typename Backend::CallScalars make_scalars()
 {
-    primal_ns::MechFBCallScalars sc{};
-    sc.common = {1.0, 1.0, 1.0};      /* physical isolated Stella molecular cloud (cf_atime = 1) */
-    sc.unit_length_in_kpc = 1.0e-3;   /* 1 pc */
-    sc.unit_density_in_NHcgs = 29.9;
-    sc.unit_energy_in_cgs = 1.989e43; /* 1 Msun * (1 km/s)^2 */
-    sc.unit_mass_in_solar = 1.0;      /* 1 Msun */
-    sc.unit_vel_in_kms = 1.0;         /* 1 km/s */
-    sc.SolarAbundances0 = 0.014;
+    using R = typename Backend::Real;
+    typename Backend::CallScalars sc{};
+    sc.common = {R(1.0), R(1.0), R(1.0)}; /* physical isolated Stella molecular cloud (cf_atime = 1) */
+    sc.unit_length_in_kpc = R(1.0e-3);    /* 1 pc */
+    sc.unit_density_in_NHcgs = R(29.9);
+    sc.unit_energy_in_cgs = R(1.989e43);  /* 1 Msun * (1 km/s)^2 */
+    sc.unit_mass_in_solar = R(1.0);       /* 1 Msun */
+    sc.unit_vel_in_kms = R(1.0);          /* 1 km/s */
+    sc.SolarAbundances0 = R(0.014);
     return sc;
 }
 
-#ifndef COFACTOR_DUAL_AD
-/* Enzyme scalar wrappers for forward/reverse differentiation on non-macOS Enzyme builds. */
-static double enzyme_total_energy_of_vej(double v_ej, int loop_iter, double m_ej, double u_scale)
+template <typename Backend>
+static typename Backend::Real eval_total_energy(
+    const CloudSetup &cl, int loop_iter, double m_ej,
+    typename Backend::Real v_ej, typename Backend::Real u_scale)
 {
-    CloudSetup cl = make_stella_cloud();
-    primal_ns::MechFBCallScalars sc = make_scalars_primal();
-    primal_ns::particle_data P[NGAS]{};
-    primal_ns::gas_cell_data CellP[NGAS]{};
+    using R = typename Backend::Real;
+    auto sc = make_scalars<Backend>();
+    typename Backend::PData P[NGAS]{};
+    typename Backend::CData CellP[NGAS]{};
     for(int j = 0; j < NGAS; j++) {
-        P[j].Type = 0; P[j].Mass = cl.mass[j]; P[j].KernelRadius = cl.hsml[j];
-        for(int k = 0; k < 3; k++) { P[j].Pos[k] = cl.pos[j][k]; P[j].Vel[k] = cl.vel[j][k]; }
-        for(int k = 0; k < NUM_METAL_SPECIES; k++) { P[j].Metallicity[k] = 0.014 * (1.0 + 0.02 * k) / NUM_METAL_SPECIES; }
-        CellP[j].Density = cl.rho[j];
+        P[j].Type = 0; P[j].Mass = R(cl.mass[j]); P[j].KernelRadius = R(cl.hsml[j]);
+        for(int k = 0; k < 3; k++) { P[j].Pos[k] = R(cl.pos[j][k]); P[j].Vel[k] = R(cl.vel[j][k]); }
+        for(int k = 0; k < NUM_METAL_SPECIES; k++) { P[j].Metallicity[k] = R(0.014 * (1.0 + 0.02 * k) / NUM_METAL_SPECIES); }
+        CellP[j].Density = R(cl.rho[j]);
         CellP[j].InternalEnergy = CellP[j].InternalEnergyPred = cl.u_init[j] * u_scale;
     }
-    primal_ns::MechFBLocalIn loc{};
-    loc.Pos = {{0.02, -0.03, 0.01}};
-    loc.Vel = {{0.0, 0.0, 0.0}};
-    loc.Msne = m_ej;
-    loc.KernelRadius = 0.55;
-    loc.V_i = 0.01;
+    typename Backend::LocalIn loc{};
+    loc.Pos = {{R(0.02), R(-0.03), R(0.01)}};
+    loc.Vel = {{R(0.0), R(0.0), R(0.0)}};
+    loc.Msne = R(m_ej);
+    loc.KernelRadius = R(0.55);
+    loc.V_i = R(0.01);
     loc.SNe_v_ejecta = v_ej;
     loc.TimeBin = 8;
-    for(int k = 0; k < NUM_METAL_SPECIES; k++) { loc.yields[k] = 0.02 * (k + 1) / NUM_METAL_SPECIES; }
-    primal_ns::MechFBOut out{};
-    primal_ns::MechFBGasDelta gd[NGAS]{};
-    primal_ns::run_stella_deposit(loop_iter, NGAS, loc, sc, P, CellP, &out, gd);
-    double Etot = 0.0;
+    for(int k = 0; k < NUM_METAL_SPECIES; k++) { loc.yields[k] = R(0.02 * (k + 1) / NUM_METAL_SPECIES); }
+    typename Backend::Out out{};
+    typename Backend::GasDelta gd[NGAS]{};
+    Backend::deposit(loop_iter, NGAS, loc, sc, P, CellP, &out, gd);
+    R Etot = R(0.0);
     for(int j = 0; j < NGAS; j++) {
-        double v2 = P[j].Vel[0] * P[j].Vel[0] + P[j].Vel[1] * P[j].Vel[1] + P[j].Vel[2] * P[j].Vel[2];
+        R v2 = P[j].Vel[0] * P[j].Vel[0] + P[j].Vel[1] * P[j].Vel[1] + P[j].Vel[2] * P[j].Vel[2];
         Etot += P[j].Mass * CellP[j].InternalEnergy + 0.5 * P[j].Mass * v2;
     }
     return Etot;
 }
 
-static double enzyme_net_gain_of_uscale(double u_scale, int loop_iter, double m_ej, double v_ej)
+template <typename Backend>
+static typename Backend::Real eval_net_gain(
+    const CloudSetup &cl, int loop_iter, double m_ej, double v_ej,
+    typename Backend::Real u_scale)
 {
-    CloudSetup cl = make_stella_cloud();
-    double E0 = 0.0;
+    using R = typename Backend::Real;
+    R E0 = R(0.0);
     for(int j = 0; j < NGAS; j++) {
         double v2 = cl.vel[j][0] * cl.vel[j][0] + cl.vel[j][1] * cl.vel[j][1] + cl.vel[j][2] * cl.vel[j][2];
         E0 += cl.mass[j] * (cl.u_init[j] * u_scale) + 0.5 * cl.mass[j] * v2;
     }
-    return enzyme_total_energy_of_vej(v_ej, loop_iter, m_ej, u_scale) - E0;
+    return eval_total_energy<Backend>(cl, loop_iter, m_ej, R(v_ej), u_scale) - E0;
 }
 
-static void enzyme_boosted_state(const double u_boost[3], int loop_iter, double m_ej, double v_ej, double out_vec[4 * NGAS])
+template <typename Backend>
+static void eval_boosted_state(
+    const CloudSetup &cl, const double v_star[3], int loop_iter, double m_ej, double v_ej,
+    const typename Backend::Real *u_boost, typename Backend::Real *out_vec)
 {
-    CloudSetup cl = make_stella_cloud();
-    primal_ns::MechFBCallScalars sc = make_scalars_primal();
-    primal_ns::particle_data P[NGAS]{};
-    primal_ns::gas_cell_data CellP[NGAS]{};
+    using R = typename Backend::Real;
+    auto sc = make_scalars<Backend>();
+    typename Backend::PData P[NGAS]{};
+    typename Backend::CData CellP[NGAS]{};
     for(int j = 0; j < NGAS; j++) {
-        P[j].Type = 0; P[j].Mass = cl.mass[j]; P[j].KernelRadius = cl.hsml[j];
-        for(int k = 0; k < 3; k++) { P[j].Pos[k] = cl.pos[j][k]; P[j].Vel[k] = cl.vel[j][k] + u_boost[k]; }
-        CellP[j].Density = cl.rho[j];
-        CellP[j].InternalEnergy = CellP[j].InternalEnergyPred = cl.u_init[j];
+        P[j].Type = 0; P[j].Mass = R(cl.mass[j]); P[j].KernelRadius = R(cl.hsml[j]);
+        for(int k = 0; k < 3; k++) { P[j].Pos[k] = R(cl.pos[j][k]); P[j].Vel[k] = R(cl.vel[j][k]) + u_boost[k]; }
+        CellP[j].Density = R(cl.rho[j]);
+        CellP[j].InternalEnergy = CellP[j].InternalEnergyPred = R(cl.u_init[j]);
     }
-    primal_ns::MechFBLocalIn loc{};
-    loc.Pos = {{0.02, -0.03, 0.01}};
-    loc.Vel = {{1.5 + u_boost[0], -0.8 + u_boost[1], 0.4 + u_boost[2]}};
-    loc.Msne = m_ej;
-    loc.KernelRadius = 0.55;
-    loc.V_i = 0.01;
-    loc.SNe_v_ejecta = v_ej;
+    typename Backend::LocalIn loc{};
+    loc.Pos = {{R(0.02), R(-0.03), R(0.01)}};
+    loc.Vel = {{R(v_star[0]) + u_boost[0], R(v_star[1]) + u_boost[1], R(v_star[2]) + u_boost[2]}};
+    loc.Msne = R(m_ej);
+    loc.KernelRadius = R(0.55);
+    loc.V_i = R(0.01);
+    loc.SNe_v_ejecta = R(v_ej);
     loc.TimeBin = 8;
-    primal_ns::MechFBOut out{};
-    primal_ns::MechFBGasDelta gd[NGAS]{};
-    primal_ns::run_stella_deposit(loop_iter, NGAS, loc, sc, P, CellP, &out, gd);
+    typename Backend::Out out{};
+    typename Backend::GasDelta gd[NGAS]{};
+    Backend::deposit(loop_iter, NGAS, loc, sc, P, CellP, &out, gd);
     for(int j = 0; j < NGAS; j++) {
         for(int k = 0; k < 3; k++) { out_vec[4 * j + k] = P[j].Vel[k] - u_boost[k]; }
         out_vec[4 * j + 3] = CellP[j].InternalEnergy;
     }
 }
-#endif
 
 int main(int argc, char **argv)
 {
@@ -427,7 +384,7 @@ int main(int argc, char **argv)
     };
 
     CloudSetup cl = make_stella_cloud();
-    primal_ns::MechFBCallScalars sc = make_scalars_primal();
+    auto sc = make_scalars<PrimalBackend>();
 
     for(const auto &ev : cases)
     {
@@ -471,7 +428,7 @@ int main(int argc, char **argv)
 
         primal_ns::MechFBOut out{};
         primal_ns::MechFBGasDelta gd[NGAS]{};
-        primal_ns::run_stella_deposit(ev.loop_iter, NGAS, loc, sc, P, CellP, &out, gd);
+        PrimalBackend::deposit(ev.loop_iter, NGAS, loc, sc, P, CellP, &out, gd);
 
         /* Row 0: finite state & u_pred == u */
         bool ok_fin = std::isfinite(out.M_coupled);
@@ -509,7 +466,6 @@ int main(int argc, char **argv)
             for(int j = 0; j < NGAS; j++) {
                 double dp_star[3], dp2 = 0.0;
                 for(int k = 0; k < 3; k++) {
-                    /* subtract the momentum advected by the added mass carrying v_star */
                     dp_star[k] = gd[j].p_injected[k] - gd[j].m_injected * v_star[k];
                     p_net[k] += dp_star[k];
                     dp2 += dp_star[k] * dp_star[k];
@@ -538,155 +494,42 @@ int main(int argc, char **argv)
 
         /* Row (4): AD energy-rate identity d(E_gas_total)/d(v_ej) == M_ej * v_ej */
         double dE_dvej_exact = ev.m_ej * ev.v_ej;
-#ifdef COFACTOR_DUAL_AD
-        double dE_dvej_ad = 0.0;
-        {
-            dual_ns::MechFBCallScalars dsc{};
-            dsc.common = {Dual(1.0), Dual(1.0), Dual(1.0)};
-            dsc.unit_length_in_kpc = Dual(1.0e-3);
-            dsc.unit_density_in_NHcgs = Dual(29.9);
-            dsc.unit_energy_in_cgs = Dual(1.989e43);
-            dsc.unit_mass_in_solar = Dual(1.0);
-            dsc.unit_vel_in_kms = Dual(1.0);
-            dsc.SolarAbundances0 = Dual(0.014);
-            dual_ns::particle_data dP[NGAS]{};
-            dual_ns::gas_cell_data dC[NGAS]{};
-            for(int j = 0; j < NGAS; j++) {
-                dP[j].Type = 0; dP[j].Mass = Dual(cl.mass[j]); dP[j].KernelRadius = Dual(cl.hsml[j]);
-                for(int k = 0; k < 3; k++) { dP[j].Pos[k] = Dual(cl.pos[j][k]); dP[j].Vel[k] = Dual(cl.vel[j][k]); }
-                for(int k = 0; k < NUM_METAL_SPECIES; k++) { dP[j].Metallicity[k] = Dual(0.014 / NUM_METAL_SPECIES); }
-                dC[j].Density = Dual(cl.rho[j]);
-                dC[j].InternalEnergy = dC[j].InternalEnergyPred = Dual(cl.u_init[j]);
-            }
-            dual_ns::MechFBLocalIn dloc{};
-            dloc.Pos = {{Dual(0.02), Dual(-0.03), Dual(0.01)}};
-            dloc.Vel = {{Dual(0.0), Dual(0.0), Dual(0.0)}};
-            dloc.Msne = Dual(ev.m_ej);
-            dloc.KernelRadius = Dual(0.55);
-            dloc.V_i = Dual(0.01);
-            dloc.SNe_v_ejecta = Dual(ev.v_ej, 1.0); /* seed d/dv_ej = 1 */
-            dloc.TimeBin = 8;
-            dual_ns::MechFBOut dout{};
-            dual_ns::MechFBGasDelta dgd[NGAS]{};
-            dual_ns::run_stella_deposit(ev.loop_iter, NGAS, dloc, dsc, dP, dC, &dout, dgd);
-            Dual Etot = Dual(0.0);
-            for(int j = 0; j < NGAS; j++) {
-                Dual v2 = dP[j].Vel[0] * dP[j].Vel[0] + dP[j].Vel[1] * dP[j].Vel[1] + dP[j].Vel[2] * dP[j].Vel[2];
-                Etot += dP[j].Mass * dC[j].InternalEnergy + 0.5 * dP[j].Mass * v2;
-            }
-            dE_dvej_ad = Etot.d;
-        }
-#else
-        double dE_dvej_ad = __enzyme_fwddiff<double>((void *)enzyme_total_energy_of_vej,
-            ev.v_ej, 1.0, enzyme_const, ev.loop_iter, enzyme_const, ev.m_ej, enzyme_const, 1.0);
-#endif
+        double dE_dvej_ad = cofactor::fwd_deriv(
+            [&](double v) { return eval_total_energy<PrimalBackend>(cl, ev.loop_iter, ev.m_ej, v, 1.0); },
+            [&](cofactor::ADScalar v) { return eval_total_energy<ADBackend>(cl, ev.loop_iter, ev.m_ej, v, cofactor::ADScalar(1.0)); },
+            ev.v_ej);
         rec("(4) AD energy-rate identity: d(E_gas_total)/d(v_ej) = M_ej v_ej (Enzyme / Dual AD)",
             std::fabs(dE_dvej_ad - dE_dvej_exact) / std::fmax(dE_dvej_exact, 1e-30), where);
 
-        /* Row (5): AD cold-ejecta invariance d(E_gas_total - E_0)/d(u_0) == 0
-           Under PLANT_DOUBLE_DILUTION_BUG, E_gas_total - E_0 = E_ej - sum_j dm_j u_0j, so d/d(u_scale) = -sum_j dm_j u_0j != 0! */
+        /* Row (5): AD cold-ejecta invariance d(E_gas_total - E_0)/d(u_0) == 0 */
         double u0_scale_ref = 0.0;
         for(int j = 0; j < NGAS; j++) { u0_scale_ref += ev.m_ej * cl.u_init[j]; }
-#ifdef COFACTOR_DUAL_AD
-        double dGain_du_ad = 0.0;
-        {
-            dual_ns::MechFBCallScalars dsc{};
-            dsc.common = {Dual(1.0), Dual(1.0), Dual(1.0)};
-            dsc.unit_length_in_kpc = Dual(1.0e-3);
-            dsc.unit_density_in_NHcgs = Dual(29.9);
-            dsc.unit_energy_in_cgs = Dual(1.989e43);
-            dsc.unit_mass_in_solar = Dual(1.0);
-            dsc.unit_vel_in_kms = Dual(1.0);
-            dsc.SolarAbundances0 = Dual(0.014);
-            dual_ns::particle_data dP[NGAS]{};
-            dual_ns::gas_cell_data dC[NGAS]{};
-            Dual u_scale(1.0, 1.0); /* seed d/du_scale = 1 */
-            Dual E0_d = Dual(0.0);
-            for(int j = 0; j < NGAS; j++) {
-                dP[j].Type = 0; dP[j].Mass = Dual(cl.mass[j]); dP[j].KernelRadius = Dual(cl.hsml[j]);
-                for(int k = 0; k < 3; k++) { dP[j].Pos[k] = Dual(cl.pos[j][k]); dP[j].Vel[k] = Dual(cl.vel[j][k]); }
-                dC[j].Density = Dual(cl.rho[j]);
-                dC[j].InternalEnergy = dC[j].InternalEnergyPred = cl.u_init[j] * u_scale;
-                Dual v2 = dP[j].Vel[0] * dP[j].Vel[0] + dP[j].Vel[1] * dP[j].Vel[1] + dP[j].Vel[2] * dP[j].Vel[2];
-                E0_d += dP[j].Mass * dC[j].InternalEnergy + 0.5 * dP[j].Mass * v2;
-            }
-            dual_ns::MechFBLocalIn dloc{};
-            dloc.Pos = {{Dual(0.02), Dual(-0.03), Dual(0.01)}};
-            dloc.Vel = {{Dual(0.0), Dual(0.0), Dual(0.0)}};
-            dloc.Msne = Dual(ev.m_ej);
-            dloc.KernelRadius = Dual(0.55);
-            dloc.V_i = Dual(0.01);
-            dloc.SNe_v_ejecta = Dual(ev.v_ej);
-            dloc.TimeBin = 8;
-            dual_ns::MechFBOut dout{};
-            dual_ns::MechFBGasDelta dgd[NGAS]{};
-            dual_ns::run_stella_deposit(ev.loop_iter, NGAS, dloc, dsc, dP, dC, &dout, dgd);
-            Dual Ef_d = Dual(0.0);
-            for(int j = 0; j < NGAS; j++) {
-                Dual v2 = dP[j].Vel[0] * dP[j].Vel[0] + dP[j].Vel[1] * dP[j].Vel[1] + dP[j].Vel[2] * dP[j].Vel[2];
-                Ef_d += dP[j].Mass * dC[j].InternalEnergy + 0.5 * dP[j].Mass * v2;
-            }
-            dGain_du_ad = (Ef_d - E0_d).d;
-        }
-#else
-        double dGain_du_ad = __enzyme_fwddiff<double>((void *)enzyme_net_gain_of_uscale,
-            1.0, 1.0, enzyme_const, ev.loop_iter, enzyme_const, ev.m_ej, enzyme_const, ev.v_ej);
-#endif
+        double dGain_du_ad = cofactor::fwd_deriv(
+            [&](double us) { return eval_net_gain<PrimalBackend>(cl, ev.loop_iter, ev.m_ej, ev.v_ej, us); },
+            [&](cofactor::ADScalar us) { return eval_net_gain<ADBackend>(cl, ev.loop_iter, ev.m_ej, ev.v_ej, us); },
+            1.0);
         rec("(5) AD cold-ejecta invariance: d(E_gas_total - E_0)/d(u_0) = 0 (no ambient-u creation/loss)",
             std::fabs(dGain_du_ad) / std::fmax(u0_scale_ref, 1e-30), where);
 
         /* Row (6): AD Galilean boost invariance across simultaneous star + gas velocity boost u_boost */
+        const double u0[3] = {0.0, 0.0, 0.0};
+        double y0[4 * NGAS] = {0}, J_boost[4 * NGAS][3] = {{0}};
+        cofactor::fwd_jacobian(
+            [&](const double *ub, double *out_v) {
+                eval_boosted_state<PrimalBackend>(cl, v_star, ev.loop_iter, ev.m_ej, ev.v_ej, ub, out_v);
+            },
+            [&](const cofactor::ADScalar *ub, cofactor::ADScalar *out_v) {
+                eval_boosted_state<ADBackend>(cl, v_star, ev.loop_iter, ev.m_ej, ev.v_ej, ub, out_v);
+            },
+            u0, 3, &J_boost[0][0], 4 * NGAS, y0);
         double max_boost_err = 0.0;
         for(int axis = 0; axis < 3; axis++) {
-#ifdef COFACTOR_DUAL_AD
-            dual_ns::MechFBCallScalars dsc{};
-            dsc.common = {Dual(1.0), Dual(1.0), Dual(1.0)};
-            dsc.unit_length_in_kpc = Dual(1.0e-3);
-            dsc.unit_density_in_NHcgs = Dual(29.9);
-            dsc.unit_energy_in_cgs = Dual(1.989e43);
-            dsc.unit_mass_in_solar = Dual(1.0);
-            dsc.unit_vel_in_kms = Dual(1.0);
-            dsc.SolarAbundances0 = Dual(0.014);
-            Dual ub[3] = {Dual(0.0), Dual(0.0), Dual(0.0)};
-            ub[axis].d = 1.0;
-            dual_ns::particle_data dP[NGAS]{};
-            dual_ns::gas_cell_data dC[NGAS]{};
-            for(int j = 0; j < NGAS; j++) {
-                dP[j].Type = 0; dP[j].Mass = Dual(cl.mass[j]); dP[j].KernelRadius = Dual(cl.hsml[j]);
-                for(int k = 0; k < 3; k++) { dP[j].Pos[k] = Dual(cl.pos[j][k]); dP[j].Vel[k] = Dual(cl.vel[j][k]) + ub[k]; }
-                dC[j].Density = Dual(cl.rho[j]);
-                dC[j].InternalEnergy = dC[j].InternalEnergyPred = Dual(cl.u_init[j]);
-            }
-            dual_ns::MechFBLocalIn dloc{};
-            dloc.Pos = {{Dual(0.02), Dual(-0.03), Dual(0.01)}};
-            dloc.Vel = {{Dual(v_star[0]) + ub[0], Dual(v_star[1]) + ub[1], Dual(v_star[2]) + ub[2]}};
-            dloc.Msne = Dual(ev.m_ej);
-            dloc.KernelRadius = Dual(0.55);
-            dloc.V_i = Dual(0.01);
-            dloc.SNe_v_ejecta = Dual(ev.v_ej);
-            dloc.TimeBin = 8;
-            dual_ns::MechFBOut dout{};
-            dual_ns::MechFBGasDelta dgd[NGAS]{};
-            dual_ns::run_stella_deposit(ev.loop_iter, NGAS, dloc, dsc, dP, dC, &dout, dgd);
             for(int j = 0; j < NGAS; j++) {
                 for(int k = 0; k < 3; k++) {
-                    Dual v_rel = dP[j].Vel[k] - ub[k];
-                    max_boost_err = std::fmax(max_boost_err, std::fabs(v_rel.d) / std::fmax(ev.v_ej, 1.0));
+                    max_boost_err = std::fmax(max_boost_err, std::fabs(J_boost[4 * j + k][axis]) / std::fmax(ev.v_ej, 1.0));
                 }
-                max_boost_err = std::fmax(max_boost_err, std::fabs(dC[j].InternalEnergy.d) / std::fmax(dC[j].InternalEnergy.v, 1.0));
+                max_boost_err = std::fmax(max_boost_err, std::fabs(J_boost[4 * j + 3][axis]) / std::fmax(std::fabs(y0[4 * j + 3]), 1.0));
             }
-#else
-            double u0[3] = {0, 0, 0}, du[3] = {0, 0, 0}, y0[4 * NGAS] = {0}, dy[4 * NGAS] = {0};
-            du[axis] = 1.0;
-            __enzyme_fwddiff<void>((void *)enzyme_boosted_state, enzyme_dup, u0, du,
-                enzyme_const, ev.loop_iter, enzyme_const, ev.m_ej, enzyme_const, ev.v_ej, enzyme_dup, y0, dy);
-            for(int j = 0; j < NGAS; j++) {
-                for(int k = 0; k < 3; k++) {
-                    max_boost_err = std::fmax(max_boost_err, std::fabs(dy[4 * j + k]) / std::fmax(ev.v_ej, 1.0));
-                }
-                max_boost_err = std::fmax(max_boost_err, std::fabs(dy[4 * j + 3]) / std::fmax(std::fabs(y0[4 * j + 3]), 1.0));
-            }
-#endif
         }
         rec("(6) AD Galilean boost invariance: d(v_f - u, u_f)/d(u) = 0 across star+cloud boost", max_boost_err, where);
     }

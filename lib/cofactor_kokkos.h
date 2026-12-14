@@ -46,6 +46,12 @@ template <typename T, typename U>
 inline void atomic_add(T *dest, const U val) { *dest += static_cast<T>(val); }
 
 template <typename T>
+inline T atomic_fetch_add(T *dest, const T val) { T old = *dest; *dest += val; return old; }
+
+template <typename T, typename U>
+inline T atomic_fetch_add(T *dest, const U val) { T old = *dest; *dest += static_cast<T>(val); return old; }
+
+template <typename T>
 inline void atomic_max(T *dest, const T val) { if (val > *dest) *dest = val; }
 
 template <typename T>

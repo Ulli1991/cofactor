@@ -17,9 +17,49 @@ PYTHONPATH=lib python3 examples/kepler_symplectic/.cofactor/checks/symplectic/sp
 cat << 'EOF' > $TMP/t_kokkos.cc
 #include "cofactor_kokkos.h"
 KOKKOS_INLINE_FUNCTION double sq_sum(Kokkos::UnmanagedView1D<double> v) { return Kokkos::sqrt(v(0)*v(0) + Kokkos::max(v(1), 0.0)); }
-int main() { double d[2] = {3.0, 16.0}; Kokkos::UnmanagedView1D<double> v{d, 2}; return (sq_sum(v) == 5.0) ? 0 : 1; }
+int main() {
+    double d[2] = {3.0, 16.0};
+    Kokkos::UnmanagedView1D<double> v{d, 2};
+    int cnt = 2;
+    int prev = Kokkos::atomic_fetch_add(&cnt, 3);
+    if (prev != 2 || cnt != 5) return 2;
+    return (sq_sum(v) == 5.0) ? 0 : 1;
+}
 EOF
 $CXX -std=c++17 -Wall -Werror -Ilib $TMP/t_kokkos.cc -o $TMP/t_kokkos && $TMP/t_kokkos || rc=1
+echo "== Unified AD wrapper (cofactor_ad.h: fwd_deriv, fwd_grad, fwd_jacobian, has_reverse_ad)"
+cat << 'EOF' > $TMP/t_ad.cc
+#include <cmath>
+#include "cofactor_ad.h"
+int main() {
+    auto f = [](auto x) { return x * x * x - 2.0 * x; };
+    double d = cofactor::fwd_deriv(f, 3.0);
+    if (std::fabs(d - 25.0) > 1e-14) return 1;
+    double x2[2] = {2.0, 5.0}, g[2] = {0, 0};
+    cofactor::fwd_grad([](const auto *v) { return v[0] * v[0] * v[1]; }, x2, 2, g);
+    if (std::fabs(g[0] - 20.0) > 1e-14 || std::fabs(g[1] - 4.0) > 1e-14) return 2;
+    double J[4] = {0}, yp[2] = {0};
+    cofactor::fwd_jacobian([](const auto *v, auto *y) {
+        y[0] = v[0] * v[1];
+        y[1] = v[0] + 3.0 * v[1];
+    }, x2, 2, J, 2, yp);
+    if (std::fabs(yp[0] - 10.0) > 1e-14 || std::fabs(yp[1] - 17.0) > 1e-14) return 3;
+    if (std::fabs(J[0] - 5.0) > 1e-14 || std::fabs(J[1] - 2.0) > 1e-14 ||
+        std::fabs(J[2] - 1.0) > 1e-14 || std::fabs(J[3] - 3.0) > 1e-14) return 4;
+    if (cofactor::has_reverse_ad()) {
+        double r = cofactor::rev_deriv([](double x) { return x * x * x - 2.0 * x; }, 3.0);
+        if (std::fabs(r - 25.0) > 1e-14) return 5;
+    } else {
+        if (!std::isnan(cofactor::rev_deriv([](double x) { return x * x; }, 3.0))) return 6;
+    }
+    return 0;
+}
+EOF
+$CXX -std=c++14 -Wall -Werror -Ilib -DCOFACTOR_DUAL_AD $TMP/t_ad.cc -o $TMP/t_ad_dual && $TMP/t_ad_dual || rc=1
+if ./bin/cofactor check-env 2>/dev/null | grep -q "^ad_backend: enzyme"; then
+    ENZ_PLUG=$(./bin/cofactor check-env | awk '/^enzyme plugin:/ {print $3}')
+    $CXX -std=c++14 -O2 -ffp-contract=off -fplugin="$ENZ_PLUG" -mllvm -enzyme-loose-types=1 -mllvm -enzyme-globals-default-inactive=1 -Wall -Werror -Ilib $TMP/t_ad.cc -o $TMP/t_ad_enz && $TMP/t_ad_enz || rc=1
+fi
 echo "== Dual / DualComplex IEEE-754 forward-mode AD & out-of-the-box cofactor run"
 cat << 'EOF' > $TMP/t_dual.cc
 #include <cmath>

@@ -96,6 +96,19 @@ if ! ./bin/cofactor check-env 2>/dev/null | grep -q "^ad_backend: enzyme"; then
     COFACTOR_WORK=$TMP/work ./bin/cofactor run examples/c_cooling/cooling -c clean > $TMP/run2.log 2>&1
     grep -q "clean  *INCOMPLETE" $TMP/run2.log || { cat $TMP/run2.log; rc=1; }
 fi
+echo "== template check must never pass untouched"
+mkdir -p $TMP/t_tmpl_proj/TODO/path/to
+cat << 'EOF' > $TMP/t_tmpl_proj/TODO/path/to/file.c
+double my_function(double x) { return x * x; }
+EOF
+./bin/cofactor init -C $TMP/t_tmpl_proj > /dev/null 2>&1 || rc=1
+COFACTOR_WORK=$TMP/work ./bin/cofactor run $TMP/t_tmpl_proj/.cofactor/checks/example -s $TMP/t_tmpl_proj > $TMP/tmpl.log 2>&1
+tmpl_rc=$?
+if [ $tmpl_rc -eq 0 ] || ! grep -q "(1) TODO: hand derivative = Enzyme.*NOT RUN" $TMP/tmpl.log; then
+    echo "TEST FAIL: untouched template row (1) did not stay NOT RUN (exit $tmpl_rc)"
+    cat $TMP/tmpl.log
+    rc=1
+fi
 rm -rf $TMP
 echo "== $([ $rc = 0 ] && echo ALL TESTS PASSED || echo TESTS FAILED)"
 exit $rc

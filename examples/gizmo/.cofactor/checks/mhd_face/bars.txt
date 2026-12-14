@@ -1,5 +1,5 @@
 # mhd_face bars: from enzyme/mhd_audit/REPORT.md "Checks (... <=1e-12 passes)", set before the 2026-11-18 runs; unchanged.
-# "<threshold> [@tag] <row-name prefix>": @tag = bar applies (and its row must exist) when the config name contains tag.
+# "<threshold> [@tag] <row-name prefix>": @tag = bar applies (and its row must exist) when tag matches whole _-tokens of the config name.
 # Reported only, no bar: info/note rows, the Dedner reference (not an adjoint pair by construction), the Dedner booking scaled
 # by the booked value (judged on the sum-of-|terms| row: REPORT.md, 2e4x cancellation), the Powell E_kin+E_B row (the barred
 # row is the total), and the Galilean (G)/(V) rows (analysis rows of job 231830, judged in docs/MHD_CONTINUATION.md).

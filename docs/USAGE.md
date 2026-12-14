@@ -165,7 +165,7 @@ int main(int argc, char **argv)
 1e-12 (2) Enzyme reverse = forward
 ```
 
-The longest matching prefix wins. A bar with `@tag` applies only to configs whose name contains `tag`, and then its row
+The longest matching prefix wins. A bar with `@tag` applies only to configs whose name matches `tag` on whole `_`-separated tokens (or the full config name), and then its row
 must exist. A bar whose row never appears counts as a failure (the check silently did not run); a row without a bar is
 reported but not judged. Do not loosen a bar after seeing results; write down why if a row is judged by another row.
 

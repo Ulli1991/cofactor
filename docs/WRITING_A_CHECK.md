@@ -30,7 +30,7 @@ Start with `cofactor init` (once per project) and `cofactor new <name>`.
 ## Rows
 `rec("name", error, "where")` keeps the worst error per row name and where it happened. Use `relerr`/`relerr_s` for
 relative errors; NaN always fails. Name rows so that bar prefixes select them; tag bars with `@text` to require them
-only for configs whose name contains `text`.
+only for configs whose name matches `text` on whole `_`-separated tokens (or the full config name).
 
 ## Enzyme tips
 - Pass structs element by element or as arrays; by-value struct shadows can alias.

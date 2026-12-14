@@ -52,6 +52,14 @@ static inline void exclude(const std::string &reason, const std::string &where) 
 
 /* bars: threshold per row-name prefix */
 static std::vector<std::pair<std::string, double>> g_bars;
+static inline bool tag_matches_cfg(const std::string &cfg, const std::string &tag)
+{
+    if(tag.empty()) {return false;}
+    if(cfg == tag) {return true;}
+    std::string padded_cfg = "_" + cfg + "_";
+    std::string padded_tag = "_" + tag + "_";
+    return padded_cfg.find(padded_tag) != std::string::npos;
+}
 static inline bool load_bars(const char *path, const std::string &cfg)
 {
     std::ifstream in(path);
@@ -76,7 +84,7 @@ static inline bool load_bars(const char *path, const std::string &cfg)
             while(*e && *e != ' ' && *e != '\t') {e++;}
             std::string tag(tag_start, e - tag_start);
             while(*e == ' ' || *e == '\t') {e++;}
-            if(cfg.find(tag) == std::string::npos) {continue;}
+            if(!tag_matches_cfg(cfg, tag)) {continue;}
         }
         std::string p(e);
         if(!p.empty()) {g_bars.push_back({p, t});}

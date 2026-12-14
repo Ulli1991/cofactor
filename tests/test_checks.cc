@@ -62,6 +62,26 @@ int main()
     reset(); load_bars(b.c_str(), "mfm_psi");
     expect("tagged bar required for matching config", cofactor_report("t"), 1);
 
+    /* Whole-token @tag matching: @bug must NOT match nobug; @k1 must NOT match k10; multi-token @mfv_psi matches mfv_psi_nf */
+    reset(); b = bars_file("1e-12 @bug (1) bug-only row\n1e-12 @k1 (2) k1-only row\n1e-12 @mfv_psi (3) mfv-psi row\n");
+    load_bars(b.c_str(), "nobug");
+    expect("@bug does not match nobug", cofactor_report("t"), PASS_CODE);
+
+    reset(); load_bars(b.c_str(), "k10_3d");
+    expect("@k1 does not match k10_3d", cofactor_report("t"), PASS_CODE);
+
+    reset(); load_bars(b.c_str(), "mfv_ded_psi_nf");
+    expect("@mfv_psi requires contiguous token sequence", cofactor_report("t"), PASS_CODE);
+
+    reset(); load_bars(b.c_str(), "planted_bug");
+    expect("@bug matches planted_bug", cofactor_report("t"), 1);
+
+    reset(); load_bars(b.c_str(), "k1_3d");
+    expect("@k1 matches k1_3d", cofactor_report("t"), 1);
+
+    reset(); load_bars(b.c_str(), "mfv_psi_nf");
+    expect("@mfv_psi matches mfv_psi_nf", cofactor_report("t"), 1);
+
     reset(); b = bars_file("1e-12 (1)\n"); load_bars(b.c_str(), "cfg");
     rec("(1) check", 0, "x"); rec("info: unbarred", 1e3, "x"); exclude("reached an abort path", "y");
     expect("unbarred rows and exclusions are not judged", cofactor_report("t"), PASS_CODE);

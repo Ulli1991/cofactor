@@ -165,9 +165,20 @@ int main(int argc, char **argv)
 1e-12 (2) Enzyme reverse = forward
 ```
 
-The longest matching prefix wins. A bar with `@tag` applies only to configs whose name matches `tag` on whole `_`-separated tokens (or the full config name), and then its row
-must exist. A bar whose row never appears counts as a failure (the check silently did not run); a row without a bar is
-reported but not judged. Do not loosen a bar after seeing results; write down why if a row is judged by another row.
+The longest matching prefix wins. A bar with `@tag` applies only to configs whose name matches `tag` on whole
+`_`-separated tokens (or the full config name), and then its row must exist; a tag that matches no config of the check
+is an error. The verdict cannot be switched off by accident:
+
+- a bar whose row never appears is a failure (the check silently did not run);
+- a row without a bar is a failure (`FAIL (no bar ...)`). A row that is deliberately only reported gets a line
+  `info [@tag] <row-name prefix>` and is printed as `info (not judged)`;
+- a line that is neither a bar, an `info` line, a `#` comment nor blank (for example `le-14 (1) ...` with a letter l)
+  stops the run with `BARS ERROR` (exit 4), and so does a missing or empty bars file;
+- a NaN or negative error value fails its row; a run in which no row was judged fails.
+
+Do not loosen a bar after seeing results. Every run prints the sha256 of `bars.txt` and stores it with the results; if
+the file differs from the previous run of the same check and config, the run prints `BARS CHANGED`, the previous
+verdict and the changed lines. Write the reason for a change into `bars.txt` as a comment.
 
 ### 4.4 `target.ini`: steps and configs
 
@@ -187,7 +198,9 @@ defines = SOFTENING_VARIANT=2
 ```
 
 Each `[config:NAME]` is one compile-and-run; `defines` become `-D` flags for the harness and the copied code. Add
-`expect = FAIL` (or `INCOMPLETE`) for a config that must fail. Section 8 lists every key.
+`expect = FAIL` for a config that must be caught, and name the rows that have to fail with `expect_fail_rows` (one
+row-name prefix per indented line): the config is then "as expected" only if exactly these rows fail against their
+bars. Section 8 lists every key.
 
 ### 4.5 Run it
 
@@ -272,7 +285,8 @@ directory containing `target.ini`, a name under `$COFACTOR_TARGETS`, or a shippe
 `harness_flags`, `harness_args`, `harness_timeout`, `defines`, `defines_from` (a Config.sh-style file, e.g.
 `{build}/Config.sh`: its `NAME` / `NAME=VALUE` lines become `-D` flags, so the copied code sees the build's macros),
 `harness_optimize` (default `-O2`; set it to the build's optimisation flags; `-ffp-contract=off` is always added),
-`expect` (`PASS`|`FAIL`|`INCOMPLETE`); `[vars]` adds placeholders.
+`expect` (`PASS`|`FAIL`|`INCOMPLETE`), `expect_fail_rows` (with `expect = FAIL`: the row-name prefixes that must fail,
+one per line; anything else that fails is unexpected); `[vars]` adds placeholders.
 
 **Placeholders** in recipes, `harness_flags`, `harness_args`: `{src}` `{build}` `{dumprun}` `{gen}` `{work}` `{target}`
 `{project}` `{cfg}` `{cofactor}` `{lib}` `{plugin}` `{clang}`, every `[vars]` key (project < check < site), every key of
@@ -291,5 +305,9 @@ the config section; `{name:q}` gives the value's words shell-quoted. `${VAR}` is
 | `full build failed ... retrying forward-only` | Enzyme could not build reverse mode; rows under `#ifndef FWD_ONLY` are skipped, exit 2 |
 | harness compile error in copied code | missing types or macros: provide them in the harness before including `ext_*.h` (keep it minimal and say so in a comment), or use an adapter (`adapters/gizmo`, `adapters/arepo`) |
 | `call to 'pow' is ambiguous` | another library overloads `pow`: write `std::pow(x, (double)n)` in the harness |
+| `BARS ERROR: bars.txt:<n>: not a bar line` | a line of `bars.txt` is neither a bar, an `info` line nor a `#` comment (typo in the number, prose without `#`): fix the line; nothing is judged until then (exit 4) |
+| `FAIL (no bar ...)` | the harness records a row that `bars.txt` does not cover: add a bar, or `info <row-name prefix>` if the row is only reported |
+| `BARS CHANGED since the previous run` | `bars.txt` differs from the last run of this check and config; the previous verdict and the changed lines are shown. Not an error, but a loosened bar needs a written reason |
+| `<-- UNEXPECTED: fails besides the expected rows` | a config with `expect = FAIL` fails on rows not named in `expect_fail_rows` |
 | `'build' compiles or runs code: only inside a batch job` | the site requires batch jobs: use `cofactor submit` |
 | a row fails by exactly 1.0 or 2.0 | often a scale problem (dividing by something that is ~0, e.g. a vanishing momentum); check the magnitudes before suspecting the code |

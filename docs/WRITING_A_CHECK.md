@@ -17,7 +17,10 @@ Start with `cofactor init` (once per project) and `cofactor new <name>`.
 2. **Row 0 first.** The first rows show that the harness reproduces the original (same outputs from the same inputs,
    ideally bitwise from a dump of a real run). Records that fail row 0 get no derivative rows.
 3. **Bars before results.** Thresholds go into `bars.txt` before the first run and are not loosened afterwards.
-   A bar whose row never appears counts as a failure.
+   A bar whose row never appears counts as a failure, and so does a row without a bar. A bars file that is missing,
+   empty or has a line that does not parse gives no verdict at all (setup error, exit 4). Every run prints the sha256 of
+   `bars.txt`; when it differs from the previous run of the same check and config, the run prints `BARS CHANGED` with
+   the previous verdict and the changed lines. Write the reason for a changed bar into `bars.txt` as a comment.
 4. **Say what was not checked.** Exclusions are counted; a forward-only build reports `REVERSE SKIPPED`.
 
 ## Three kinds of checks
@@ -29,8 +32,23 @@ Start with `cofactor init` (once per project) and `cofactor new <name>`.
 
 ## Rows
 `rec("name", error, "where")` keeps the worst error per row name and where it happened. Use `relerr`/`relerr_s` for
-relative errors; NaN always fails. Name rows so that bar prefixes select them; tag bars with `@text` to require them
-only for configs whose name matches `text` on whole `_`-separated tokens (or the full config name).
+relative errors; NaN always fails, and so does a negative value (an error measure is never negative: a forgotten `fabs`
+would otherwise pass every bar). Name rows so that bar prefixes select them; tag bars with `@text` to require them
+only for configs whose name matches `text` on whole `_`-separated tokens (or the full config name). A tag that matches
+none of the check's configs is an error. A row that is only reported (a diagnostic, a row judged by another row) is
+declared with `info [@text] <row-name prefix>` in `bars.txt`; it is printed as `info (not judged)`.
+
+A config that must be caught sets `expect = FAIL` and names the rows that have to fail:
+
+    [config:planted_bug]
+    defines = PLANTED_BUG
+    expect = FAIL
+    expect_fail_rows =
+        (1) hand dLambda/dT
+        (2) hand dR/dT (Newton)
+
+The run is "as expected" only if exactly these rows fail against their bars. Another failing row, a named row that
+passes, a missing row or a setup error is reported as unexpected.
 
 ## Enzyme tips
 - Pass structs element by element or as arrays; by-value struct shadows can alias.

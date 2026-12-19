@@ -25,6 +25,8 @@ default_src). Site configuration (machine, toolchain, batch system): $COFACTOR_S
 """
 import argparse
 import configparser
+import difflib
+import hashlib
 import os
 import re
 import shlex
@@ -395,9 +397,163 @@ def resolve_ad_backend(S, T=None, cfg=None):
     return "dual", f"auto -> dual ({why})"
 
 
+# ---------------------------------------------------------------- results, verdict, expectation
+ROW_RE = re.compile(r"^(.*?)\s+n=\s*(\d+)\s+max_rel=\s*(\S+)\s+at (.*)$")
+SUMMARY_RE = re.compile(r"^cofactor .*: (\d+) PASS, (\d+) FAIL, (\d+) NOT RUN\b")
+
+
+class Row:
+    """one row of a results file; kind: pass, fail (above its bar), fail_other (no bar, exclusion bound), notrun, info, other"""
+
+    def __init__(self, name, n, value, verdict):
+        self.name, self.n, self.value, self.verdict = name, n, value, verdict
+        if verdict.startswith("PASS") or verdict.startswith("excluded (PASS"):
+            self.kind = "pass"
+        elif verdict.startswith("FAIL (bar"):
+            self.kind = "fail"
+        elif verdict.startswith("FAIL") or verdict.startswith("excluded (FAIL"):
+            self.kind = "fail_other"
+        elif verdict.startswith("NOT RUN"):
+            self.kind = "notrun"
+        elif verdict.startswith("info"):
+            self.kind = "info"
+        else:
+            self.kind = "other"
+
+
+class Parsed:
+    def __init__(self, rows, other_failures, counts, lines):
+        self.rows, self.other_failures, self.counts, self.lines = rows, other_failures, counts, lines
+
+
+def parse_results(text):
+    """what cofactor_report() printed: the rows, failures that belong to no row (BAR WITHOUT ROW, ...), the summary counts
+    (PASS, FAIL, NOT RUN; None without a summary line) and the lines worth showing on the console"""
+    rows, other, counts, show = [], [], None, []
+    for l in text.split("\n"):
+        m = ROW_RE.match(l)
+        if m and " | " in m.group(4):
+            rows.append(Row(m.group(1).strip(), int(m.group(2)), m.group(3), m.group(4).rsplit(" | ", 1)[1].strip()))
+            show.append(l)
+        elif l.startswith("cofactor"):
+            show.append(l)
+            ms = SUMMARY_RE.match(l)
+            if ms:
+                counts = tuple(int(x) for x in ms.groups())
+            elif l.startswith("cofactor: ") and l.rstrip().endswith("| FAIL"):
+                other.append(l[len("cofactor: "):].rsplit(" | ", 1)[0].strip())
+    return Parsed(rows, other, counts, show)
+
+
+def checked_exit_code(rc, P):
+    """the harness exit code, accepted only if its own report agrees: 0 needs a summary with >= 1 PASS, 0 FAIL and 0 NOT RUN;
+    2 needs a NOT RUN row; anything else that is not 1 is a setup error. A harness that returns 0 without calling
+    cofactor_report(), or whose report lists failures, can therefore never count as PASS."""
+    if rc not in (0, 1, 2) or P.counts is None:
+        return 4
+    npass, nfail, nnot = P.counts
+    if rc == 0 and (npass == 0 or nfail or nnot or any(r.kind in ("fail", "fail_other", "notrun") for r in P.rows) or P.other_failures):
+        return 4
+    if rc == 2 and not any(r.kind == "notrun" for r in P.rows):
+        return 4  # never allow an unexpected exit 2 (e.g. setup/dump failure) to impersonate INCOMPLETE
+    return rc
+
+
+class RunResult:
+    def __init__(self, rc, parsed=None, backend="", fwd_only=False, bars_note=""):
+        self.rc, self.P, self.backend, self.fwd_only, self.bars_note = rc, parsed or parse_results(""), backend, fwd_only, bars_note
+
+
+def _names(rows, limit=4):
+    names = [r if isinstance(r, str) else r.name for r in rows]
+    return "; ".join(names[:limit]) + (f"; ... ({len(names) - limit} more)" if len(names) > limit else "")
+
+
+def judge(T, cfg, res):
+    """Is the outcome of one config the expected one? Returns (as_expected, text for the summary line).
+    expect = PASS (default) | FAIL | INCOMPLETE. With expect = FAIL, expect_fail_rows (one row-name prefix per line) names
+    the rows that must fail against their bars: exactly these must fail, and nothing else may be wrong. A setup or
+    extraction error, a row without a bar or a bar without its row never satisfies an expected failure."""
+    exp = tval(T, cfg, "expect", "PASS").strip().upper() or "PASS"
+    if exp not in ("PASS", "FAIL", "INCOMPLETE"):
+        raise Fail(f"{T.name} {cfg}: unknown expect = {exp!r} (PASS, FAIL or INCOMPLETE)", 4)
+    want = [l.strip() for l in lines(tval(T, cfg, "expect_fail_rows"))]
+    if want and exp != "FAIL":
+        raise Fail(f"{T.name} {cfg}: expect_fail_rows needs expect = FAIL (it is {exp})", 4)
+    word = WORD.get(res.rc, f"exit {res.rc}")
+    failing = [r for r in res.P.rows if r.kind == "fail"]
+    wrong = [r.name + " (" + r.verdict.split(":")[0].rstrip(")") + ")" for r in res.P.rows if r.kind == "fail_other"] + list(res.P.other_failures)
+    if exp == "FAIL":
+        if res.rc != 1:
+            return False, f"expected FAIL{' on ' + _names(want) if want else ''}, got {word}"
+        if not want:
+            if not failing:
+                return False, f"expected a row to fail against its bar; the failures are of another kind: {_names(wrong)}"
+            return True, "expected; any failing row is accepted: name the rows with expect_fail_rows"
+        missing = [w for w in want if not any(r.name.startswith(w) for r in failing)]
+        extra = [r.name for r in failing if not any(r.name.startswith(w) for w in want)] + wrong
+        if missing or extra:
+            parts = ([f"expected to fail but did not: {_names(missing)}"] if missing else []) + \
+                    ([f"fails besides the expected rows: {_names(extra)}"] if extra else [])
+            return False, "; ".join(parts)
+        return True, f"expected: fails on {_names(want)}"
+    if word == exp:
+        return True, ""
+    detail = ""
+    if res.rc == 1:
+        detail = ": " + _names([r.name for r in failing] + wrong)
+    elif res.rc == 2:
+        detail = ": not run: " + _names([r for r in res.P.rows if r.kind == "notrun"])
+    return False, f"expected {exp}{detail}"
+
+
+def bars_fingerprint(bars):
+    return hashlib.sha256(Path(bars).read_bytes()).hexdigest()[:16]
+
+
+def _bar_lines(text):
+    return [" ".join(l.split()) for l in text.split("\n") if l.strip() and not l.strip().startswith("#")]
+
+
+def bars_history(W, bars):
+    """(sha256 of bars.txt now, note): the note is non-empty when a previous run of the same check, source tree and config
+    in this work directory used a different bars file. The previous verdict and the changed lines are shown: a bar
+    loosened after a failure must be visible (docs/WRITING_A_CHECK.md, rule 3)."""
+    sha = bars_fingerprint(bars)
+    prev_sha, prev_verdict = None, "unknown"
+    old = W / "results.txt"
+    if old.is_file():
+        for l in old.read_text(errors="replace").split("\n"):
+            m = re.match(r"^cofactor: bars sha256=([0-9a-f]+)", l)
+            if m:
+                prev_sha = m.group(1)
+            m = re.match(r"^cofactor: verdict (.+)$", l)
+            if m:
+                prev_verdict = m.group(1).strip()
+    if prev_sha is None or prev_sha == sha:
+        return sha, "", ""
+    last = W / "bars_last.txt"
+    diff = []
+    if last.is_file():
+        diff = [d for d in difflib.unified_diff(_bar_lines(last.read_text(errors="replace")), _bar_lines(Path(bars).read_text(errors="replace")),
+                                                lineterm="", n=0) if not d.startswith(("---", "+++", "@@"))]
+    text = (f"cofactor: BARS CHANGED since the previous run of this check and config (previous verdict {prev_verdict}; "
+            f"bars sha256 {prev_sha} -> {sha})\n" + "".join(f"cofactor:   {d[0]} {d[1:]}\n" for d in diff) +
+            ("cofactor:   (only comments or spacing changed)\n" if last.is_file() and not diff else "") +
+            "cofactor: a bar loosened after a failure is not a pass: bars are set before results and a change needs a written reason")
+    return sha, f"bars changed since previous run (was {prev_verdict})", text
+
+
 def do_harness(S, T, cfg, src, accept=False):
+    return run_harness(S, T, cfg, src, accept).rc
+
+
+def run_harness(S, T, cfg, src, accept=False):
     require_batch(S, "harness")
     W = workdir(S, T, cfg, src)
+    bars = T.dir / tval(T, cfg, "bars", "bars.txt")
+    if not bars.is_file():
+        raise Fail(f"bars file {bars} missing: without bars nothing can be judged (write it before the first run)", 4)
     do_extract(S, T, cfg, src, accept)
     ctx = context(S, T, cfg, src)
     backend, backend_why = resolve_ad_backend(S, T, cfg)
@@ -443,18 +599,25 @@ def do_harness(S, T, cfg, src, accept=False):
             print(tail(W / "compile_fwd.log", 15))
             raise Fail(f"harness compile of {cfg} failed", 4)
     args = subst(tval(T, cfg, "harness_args", "{cfg}"), ctx, f"{T.name} harness_args")
-    bars = T.dir / tval(T, cfg, "bars", "bars.txt")
-    rc = sh(S, f"COFACTOR_BARS={shlex.quote(str(bars))} {shlex.quote(str(W / 'harness_bin'))} {args}", W / "results.txt",
+    sha, bars_note, bars_text = bars_history(W, bars)
+    env = f"COFACTOR_BARS={shlex.quote(str(bars))} COFACTOR_CONFIGS={shlex.quote(':'.join(configs(T)))}"
+    rc = sh(S, f"{env} {shlex.quote(str(W / 'harness_bin'))} {args}", W / "results.txt",
             timeout=int(tval(T, cfg, "harness_timeout", "3600")), harness=True)
     res_text = Path(W / "results.txt").read_text(errors="replace")
-    if rc == 2 and "| NOT RUN" not in res_text:
-        rc = 4  # never allow an unexpected exit 2 (e.g. setup/dump failure) to impersonate INCOMPLETE
-    res = res_text.split("\n")
-    summ = [l for l in res if l.startswith("cofactor ") or "| FAIL" in l or "| NOT RUN" in l or "BAR WITHOUT ROW" in l]
-    print("\n".join(summ) if summ else tail(W / "results.txt"))
+    P = parse_results(res_text)
+    rc_raw, rc = rc, checked_exit_code(rc, P)
+    print("\n".join(P.lines) if P.lines else tail(W / "results.txt"))
+    if rc == 4 and rc_raw in (0, 2):
+        print(f"cofactor: harness exit code {rc_raw} ({WORD[rc_raw]}) is not backed by its report (no summary line, no judged "
+              f"row, or failing / missing rows): no verdict")
+    if bars_text:
+        print(bars_text)
+    with open(W / "results.txt", "a") as f:  # the bars that produced this verdict, for the next run to compare with
+        f.write(f"cofactor: bars sha256={sha} ({bars})\ncofactor: verdict {WORD.get(rc, rc)}\n")
+    shutil.copyfile(bars, W / "bars_last.txt")
     mode_note = " (Dual AD)" if backend == "dual" else (" (forward-only build)" if fwd else "")
-    print(f"harness {cfg}: {WORD.get(rc, f'exit {rc}')}{mode_note}, results {W / 'results.txt'}")
-    return rc if rc in (0, 1, 2) else 4
+    print(f"harness {cfg}: {WORD.get(rc, f'exit {rc}')}{mode_note}, bars sha256={sha}, results {W / 'results.txt'}")
+    return RunResult(rc, P, backend, fwd, bars_note)
 
 
 def do_run(S, T, cfgs, src, accept=False):
@@ -466,18 +629,25 @@ def do_run(S, T, cfgs, src, accept=False):
             s = resolve_src(T, cfg, src, need=True)
             do_recipe(S, T, cfg, s, "build", "build", "build")
             do_recipe(S, T, cfg, s, "dump", "dumprun", "dump")
-            res[cfg] = do_harness(S, T, cfg, s, accept)
+            res[cfg] = run_harness(S, T, cfg, s, accept)
         except Fail as e:
             print(f"cofactor: {e}")
-            res[cfg] = e.code
+            res[cfg] = RunResult(e.code)
     print("===== summary")
-    exp = {c: tval(T, c, "expect", "PASS") for c in cfgs}
-    for cfg, rc in res.items():
-        note = "" if WORD.get(rc) == exp[cfg] else f"   <-- expected {exp[cfg]}"
-        print(f"  {T.name} {cfg:24s} {WORD.get(rc, rc)}{note}")
-    bad = [c for c, rc in res.items() if WORD.get(rc) != exp[c]]
+    bad = []
+    for cfg, r in res.items():
+        try:
+            ok, why = judge(T, cfg, r)
+        except Fail as e:
+            ok, why, r.rc = False, str(e), e.code
+        if not ok:
+            bad.append(cfg)
+        note = (f"   ({why})" if why else "") if ok else f"   <-- UNEXPECTED: {why}"
+        if r.bars_note:
+            note += f"   [{r.bars_note}]"
+        print(f"  {T.name} {cfg:24s} {WORD.get(r.rc, r.rc)}{note}")
     print(f"cofactor run {T.name}: {len(res) - len(bad)}/{len(res)} configs as expected")
-    return 0 if not bad else max(res[c] for c in bad) or 1
+    return 0 if not bad else max(res[c].rc for c in bad) or 1
 
 
 def job_banner(commit, dirty, frozen):

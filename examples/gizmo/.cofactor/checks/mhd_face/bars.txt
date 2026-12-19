@@ -18,3 +18,18 @@
 1e-12 @ded (c) Dedner phi_mean A: same, scale = sum of |terms|
 1e-12 @psi (c) cell i rebuilt from hydro input
 1e-12 (P) Powell divB (out.divB contribution) = cleaning source face divergence
+# Rows reported but deliberately not judged (see the comment at the top). Since 2026-12-19 a row with neither a bar nor
+# an 'info' line fails, so they are declared here. NOT re-run after this change (needs a cluster, a GIZMO build and Enzyme):
+# if a row name was missed, the run fails loudly with "FAIL (no bar ...)" for that row.
+info faces skipped by the pair filter
+info 0 count: faces with a reproduction difference
+info (b) EXCLUDED: face states not reproduced by the standalone reconstruction
+info Enzyme reverse = forward, d(face divergence)/d(B, gradB)
+info (a) note:
+info (a) info:
+info (a) Dedner reference
+info (c) Dedner phi_mean A: Enzyme dE_B = booked (ledger row 1)
+info (c) Powell: Enzyme d(E_kin+E_B) = ledger row 0 - m du
+info (P) Powell info:
+info (G)
+info (V)

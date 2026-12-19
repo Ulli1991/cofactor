@@ -544,19 +544,11 @@ def bars_history(W, bars):
     return sha, f"bars changed since previous run (was {prev_verdict})", text
 
 
-def do_harness(S, T, cfg, src, accept=False):
-    return run_harness(S, T, cfg, src, accept).rc
-
-
-def run_harness(S, T, cfg, src, accept=False):
-    require_batch(S, "harness")
-    W = workdir(S, T, cfg, src)
-    bars = T.dir / tval(T, cfg, "bars", "bars.txt")
-    if not bars.is_file():
-        raise Fail(f"bars file {bars} missing: without bars nothing can be judged (write it before the first run)", 4)
-    do_extract(S, T, cfg, src, accept)
-    ctx = context(S, T, cfg, src)
-    backend, backend_why = resolve_ad_backend(S, T, cfg)
+def harness_compile_command(S, T, cfg, W, ctx, backend):
+    """The compiler command line of a harness. -ffp-contract=off comes after harness_optimize and harness_flags: the last
+    setting wins, so no flag of the check or the project (-ffast-math, -ffp-contract=fast, -march=native with a compiler
+    whose default is to contract) can switch FMA contraction back on. Without it a * b + c in the copied code and in the
+    Dual copy would no longer be the two rounded operations of an uncontracted build."""
     dl = [d for l in lines(tval(T, cfg, "defines")) for d in l.split()]
     df = tval(T, cfg, "defines_from")
     if df.strip():  # the code's own config file (e.g. GIZMO/AREPO/GADGET Config.sh): the copied code sees the build's macros
@@ -576,11 +568,27 @@ def run_harness(S, T, cfg, src, accept=False):
         ad_flags = f"{pflags} -mllvm -enzyme-loose-types=1 -mllvm -enzyme-globals-default-inactive=1 "
     else:
         ad_flags = ""
-    base = (f"{ctx['clang']} -std={tval(T, cfg, 'std', 'c++14')} {opt} -ffp-contract=off {sysroot_flag}{ad_flags}"
+    return (f"{ctx['clang']} -std={tval(T, cfg, 'std', 'c++14')} {opt} {sysroot_flag}{ad_flags}"
             f"-Wno-unused-variable -Wno-unused-but-set-variable -Wno-unknown-pragmas -Wno-deprecated-declarations "
             f"{defs} -I{shlex.quote(str(W / 'gen'))} -I{shlex.quote(str(ROOT / 'lib'))} -I{shlex.quote(str(T.dir))} "
             f"{shlex.quote(str(T.dir / tval(T, cfg, 'harness', 'harness.cc')))} "
-            f"{flags} -o {shlex.quote(str(W / 'harness_bin'))}")
+            f"{flags} -ffp-contract=off -o {shlex.quote(str(W / 'harness_bin'))}")
+
+
+def do_harness(S, T, cfg, src, accept=False):
+    return run_harness(S, T, cfg, src, accept).rc
+
+
+def run_harness(S, T, cfg, src, accept=False):
+    require_batch(S, "harness")
+    W = workdir(S, T, cfg, src)
+    bars = T.dir / tval(T, cfg, "bars", "bars.txt")
+    if not bars.is_file():
+        raise Fail(f"bars file {bars} missing: without bars nothing can be judged (write it before the first run)", 4)
+    do_extract(S, T, cfg, src, accept)
+    ctx = context(S, T, cfg, src)
+    backend, backend_why = resolve_ad_backend(S, T, cfg)
+    base = harness_compile_command(S, T, cfg, W, ctx, backend)
     rc = sh(S, base, W / "compile.log", timeout=1800, harness=True)
     fwd = False
     if rc:

@@ -73,12 +73,17 @@ For your own code: `cofactor init` at the project root, `cofactor new <check>`, 
 Where no Enzyme plugin is configured (or the compiler is AppleClang), `ad_backend = auto` falls back to forward-mode dual
 numbers ([`lib/cofactor_dual.h`](lib/cofactor_dual.h)): the harness includes the copied code a second time with `double`
 re-typed to `cofactor::Dual`. This is a convenience for laptops and has limits that the Enzyme build does not have:
-- the differentiated code is a re-typed second compile of the copied text, not the binary that is checked in row 0 (its
-  primal values are bitwise those of the double code for `+ - * /`, which the tests check);
+- the differentiated code is a re-typed second compile of the copied text, not the binary that is checked in row 0. For
+  every operation the header overloads, the primal value is bitwise that of the double code and the derivative agrees
+  with an independent reference to a few ulp; `tests/test_dual.cc` checks both, operation by operation. Nothing compares
+  the primal of the Dual copy with the double copy at run time;
 - forward mode only: rows that need reverse mode are declared `not_run(...)`, print `NOT RUN` and make the run
   INCOMPLETE (exit 2), never PASS;
-- code that does not survive the re-typing (`printf` of doubles, unions, `memcpy`) does
-  not compile; such checks set `dual_ad = no` and need Enzyme.
+- code that does not survive the re-typing does not compile: unions with `double` members, `long double`, a cast to
+  `float` (it would drop the derivative), `lgamma`/`tgamma`, and any function the header does not overload. Integer
+  casts such as `(int)(x * n)` for table lookups work;
+- two things compile and are wrong: `memcpy` or pointer casts between `double` arrays and re-typed arrays (a `Dual` is two
+  doubles), and `printf("%g", x)` of a re-typed value. Checks on such code set `dual_ad = no` and need Enzyme.
 
 Results meant for a paper or a pull request should come from the Enzyme build.
 

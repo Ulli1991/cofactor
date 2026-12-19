@@ -60,6 +60,19 @@ if ./bin/cofactor check-env 2>/dev/null | grep -q "^ad_backend: enzyme"; then
     ENZ_PLUG=$(./bin/cofactor check-env | awk '/^enzyme plugin:/ {print $3}')
     $CXX -std=c++14 -O2 -ffp-contract=off -fplugin="$ENZ_PLUG" -mllvm -enzyme-loose-types=1 -mllvm -enzyme-globals-default-inactive=1 -Wall -Werror -Ilib $TMP/t_ad.cc -o $TMP/t_ad_enz && $TMP/t_ad_enz || rc=1
 fi
+echo "== Dual header, operation by operation: primal bitwise, derivative vs independent reference (tests/test_dual.cc)"
+# compiled like a harness (-O2 -ffp-contract=off) and unoptimised; the test also checks that it is not FMA-contracted
+for opt in -O2 -O0; do
+    if $CXX -std=c++14 $opt -ffp-contract=off -Wall -Ilib -Itests tests/test_dual.cc -o $TMP/t_dual_full; then
+        $TMP/t_dual_full > $TMP/t_dual_full.log 2>&1 || { grep -m 20 "TEST FAIL" $TMP/t_dual_full.log; rc=1; }
+        tail -2 $TMP/t_dual_full.log | head -1
+    else
+        rc=1
+    fi
+done
+echo "== constructs that would be silently wrong must not compile (tests/compile_fail)"
+bash tests/compile_fail.sh > $TMP/compile_fail.log 2>&1 || { cat $TMP/compile_fail.log; rc=1; }
+tail -1 $TMP/compile_fail.log
 echo "== Dual / DualComplex IEEE-754 forward-mode AD & out-of-the-box cofactor run"
 cat << 'EOF' > $TMP/t_dual.cc
 #include <cmath>

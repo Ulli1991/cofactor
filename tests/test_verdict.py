@@ -227,5 +227,74 @@ class EndToEnd(unittest.TestCase):
         self.assertRegex(out, r"planted_bug\s+PASS.*bars changed")
 
 
+def fma_flags():
+    """compiler flags that make FMA instructions available on this machine, or None if it has none (then a compiler
+    cannot contract a * b + c whatever its flags and the behavioural test would be vacuous)"""
+    import platform
+    m = platform.machine().lower()
+    if m in ("arm64", "aarch64"):
+        return ""                                   # FMA is part of the base instruction set
+    if m in ("x86_64", "amd64"):
+        try:
+            if sys.platform == "darwin":
+                feats = subprocess.run(["sysctl", "-n", "machdep.cpu.features"], stdout=subprocess.PIPE, universal_newlines=True).stdout
+            else:
+                feats = Path("/proc/cpuinfo").read_text()
+        except OSError:
+            return None
+        return "-mfma" if " fma" in " " + feats.lower().replace("\t", " ") else None
+    return None
+
+
+class NoContraction(unittest.TestCase):
+    """audit finding 8: nothing tested that harnesses are compiled without FMA contraction. A harness that evaluates
+    a * b + c on values where the fused and the unfused result differ, compiled through the real CLI with FMA
+    instructions enabled: the result must be the unfused one."""
+
+    HARNESS = r"""
+#include <cmath>
+#include <cstdlib>
+#include <string>
+#include "cofactor_checks.h"
+__attribute__((noinline)) static double mul_add(double a, double b, double c) { return a * b + c; }
+int main(int argc, char **argv)
+{
+    std::string cfg = (argc > 1) ? argv[1] : "default";
+    if(!getenv("COFACTOR_BARS") || !load_bars(getenv("COFACTOR_BARS"), cfg)) {return 4;}
+    int separated = 0;
+    for(int i = 1; i < 2000; i++)
+    {
+        volatile double a = 1.0 + i * 1e-3 / 3.0, b = 1.0 - i * 1e-3 / 7.0;
+        volatile double c = -(a * b);
+        volatile double prod = a * b;            /* rounded product, whatever the flags */
+        double unfused = prod + c, fused = std::fma(a, b, c);
+        if(fused != unfused) {separated++;}
+        rec("(1) a * b + c is two rounded operations (1 = contracted into an FMA)", mul_add(a, b, c) == unfused ? 0 : 1, std::to_string(i));
+    }
+    rec("(2) control: fused and unfused differ on these inputs (1 = they do not)", separated > 1000 ? 0 : 1, "");
+    return cofactor_report("fma");
+}
+"""
+
+    def test_harness_is_compiled_without_fma_contraction(self):
+        flags = fma_flags()
+        if flags is None:
+            self.skipTest("this CPU has no FMA instructions (or it could not be determined)")
+        with tempfile.TemporaryDirectory() as d:
+            c = Path(d) / "proj" / ".cofactor" / "checks" / "fma"
+            c.mkdir(parents=True)
+            (c.parent.parent / "project.ini").write_text("[project]\nname = proj\n")
+            (c / "target.ini").write_text(f"[target]\nharness_optimize = -O2\nharness_flags = {flags}\n[config:default]\n")
+            (c / "spec.py").write_text("import sys, extract\ndef spec(X, src):\n    X.literal('none.h', '\\n')\n"
+                                       "if __name__ == '__main__':\n    extract.run(spec, sys.argv)\n")
+            (c / "bars.txt").write_text("0 (1)\n0 (2)\n")
+            (c / "harness.cc").write_text(self.HARNESS)
+            env = dict(os.environ, COFACTOR_WORK=str(Path(d) / "work"))
+            r = subprocess.run([sys.executable, str(ROOT / "bin" / "cofactor"), "harness", "fma", "-c", "default"], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, universal_newlines=True, env=env, cwd=str(c.parent.parent.parent))
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn("2 PASS, 0 FAIL", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

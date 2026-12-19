@@ -140,6 +140,21 @@ class Project(unittest.TestCase):
         self.assertIn("2 matches, need exactly 1", buf.getvalue())
         self.assertFalse((c / "manifest.txt").exists())   # nothing was accepted
 
+    def test_no_fma_contraction_flag_is_last_on_the_compile_line(self):
+        # audit finding 8: removing -ffp-contract=off from the compile line survived the whole test suite
+        c = self.proj / ".cofactor" / "checks" / "chk"
+        (c / "target.ini").write_text("[target]\nharness_optimize = -O3 -ffast-math\nharness_flags = -ffp-contract=fast -march=native\n[config:a]\n")
+        S = cli.load_site()
+        T = cli.load_target("chk")
+        W = cli.workdir(S, T, "a", self.proj)
+        cmd = cli.harness_compile_command(S, T, "a", W, cli.context(S, T, "a", self.proj), "dual")
+        words = cmd.split()
+        contract = [w for w in words if w.startswith("-ffp-contract") or w == "-ffast-math"]
+        self.assertEqual(contract[-1], "-ffp-contract=off", cmd)       # the last setting wins in clang and gcc
+        self.assertEqual(words.count("-ffp-contract=off"), 1, cmd)      # one flag, so that losing it cannot go unnoticed
+        self.assertLess(words.index("-march=native"), len(words) - 1 - words[::-1].index("-ffp-contract=off"))
+        self.assertIn("-DCOFACTOR_DUAL_AD", words)
+
     def test_ad_backend_auto_enzyme_dual(self):
         with tempfile.TemporaryDirectory() as d:
             fake_plugin = Path(d) / "ClangEnzyme.so"

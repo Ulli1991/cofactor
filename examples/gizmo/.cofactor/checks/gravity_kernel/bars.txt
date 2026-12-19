@@ -1,7 +1,64 @@
-# GIZMO gravity-kernel bars, fixed before the first run (relative to the size of the quantity, see harness).
-1e-12 (g1) mode 1 = (1/u) dphi/du
-1e-12 (g2) mode 2 = -(1/u) d(mode 1)/du
-1e-12 (g3) mode 0 = -(phi + u dphi/du)
+# GIZMO gravity-kernel bars: "<threshold> [@config] <row-name prefix>", relative to the size of the quantity (see harness).
+#
+# Rows g1 to g3 divide the difference of a hand-coded closed form and an AD expression by max(|reference|, 1e-3 * row
+# scale). Where the reference goes through zero the reported number is therefore 1000 times the absolute error in units
+# of the row scale. Near u = 1 this is the case for g3: mode 0 goes to zero like a power of (1 - u), while the other side,
+# -(phi + u dphi/du), is the difference of two numbers of order 1, each a polynomial whose terms reach 6e4 for the
+# Wendland C6 kernel. Its absolute rounding error is a few ulp of those terms, not of the result.
+#
+# The original bar of 1e-12 for every row was set without an error estimate and is below what double precision can
+# deliver for g3 with all kernels, and for g1 and g2 with the highest-order kernels. It was not reached for kernels 3 to
+# 7 and 9: the hand-coded side and the primal value of phi alone, which involve no AD and are the same on every IEEE
+# compiler without FMA contraction, miss it in these kernels (k3 2.4e-12 from mode 0, k4 1.7e-12, k5 1.7e-12, k6
+# 1.4e-12, k7 6.2e-12, k9 6.8e-11 from phi). The reported numbers are the same at -O0 and -O2.
+#
+# The bars below are a first-order running bound of the rounding error of both sides (error_estimate.cc in this
+# directory: the copied code re-typed to a value-with-error-bound type, same points and denominators as the harness),
+# rounded up to one digit. Where that bound is below 1e-12 the bar stays 1e-12. A wrong coefficient or sign shows as an
+# error of 1e-3 to 1 (kernel 8 below: 4.8), nine orders of magnitude above the loosest bar here.
+#
+#        bound (error_estimate.cc)                     measured, AppleClang 17, Dual backend (2026-12-19)
+#        g1        g2        g3        g4              g1        g2        g3        g4
+#   k1   2.3e-15   1.1e-15   1.2e-12   1.0e-15         6.0e-16   0         3.0e-13   3.0e-16
+#   k2   1.2e-14   1.6e-15   3.7e-12   1.2e-15         2.5e-15   2.8e-16   5.9e-13   3.6e-16
+#   k3   4.2e-14   2.9e-14   1.5e-11   4.2e-15         1.4e-14   4.3e-15   5.9e-12   1.3e-15
+#   k4   1.4e-13   2.0e-13   3.4e-11   1.4e-14         2.9e-14   1.8e-14   8.9e-12   2.7e-15
+#   k5   2.4e-13   6.5e-13   2.9e-11   3.4e-14         5.7e-14   7.8e-14   7.3e-12   5.3e-15
+#   k6   1.1e-13   1.0e-13   2.4e-11   8.2e-15         2.9e-14   2.5e-14   8.2e-12   2.8e-15
+#   k7   8.9e-13   1.6e-12   1.5e-10   6.5e-14         2.2e-13   3.3e-13   5.1e-11   2.2e-14
+#   k8   2.1e-14   (bug)     6.7e-12   5.1e-15         3.9e-15   4.8       9.2e-13   6.7e-16
+#   k9   3.1e-11   2.6e-11   7.4e-09   7.0e-13         2.8e-12   5.0e-12   7.0e-10   1.9e-13
+# The bound assumes exact constants. For kernel 3 the decimal constants of the code (38.4, 6.4, 9.6, ...) add a defect of
+# the identity itself of 1e-12 in the g3 metric (long double evaluation), which the rounding of 1.5e-11 + 1e-12 up to
+# 2e-11 covers. The bound is for forward mode with the product and quotient rules of cofactor_dual.h; Enzyme evaluates
+# the derivative in another order, with an error of the same size. These bars have not been run with Enzyme.
+1e-12 @k1 (g1) mode 1 = (1/u) dphi/du
+1e-12 @k2 (g1) mode 1 = (1/u) dphi/du
+1e-12 @k3 (g1) mode 1 = (1/u) dphi/du
+1e-12 @k4 (g1) mode 1 = (1/u) dphi/du
+1e-12 @k5 (g1) mode 1 = (1/u) dphi/du
+1e-12 @k6 (g1) mode 1 = (1/u) dphi/du
+1e-12 @k7 (g1) mode 1 = (1/u) dphi/du
+1e-12 @k8 (g1) mode 1 = (1/u) dphi/du
+4e-11 @k9 (g1) mode 1 = (1/u) dphi/du
+1e-12 @k1 (g2) mode 2 = -(1/u) d(mode 1)/du
+1e-12 @k2 (g2) mode 2 = -(1/u) d(mode 1)/du
+1e-12 @k3 (g2) mode 2 = -(1/u) d(mode 1)/du
+1e-12 @k4 (g2) mode 2 = -(1/u) d(mode 1)/du
+1e-12 @k5 (g2) mode 2 = -(1/u) d(mode 1)/du
+1e-12 @k6 (g2) mode 2 = -(1/u) d(mode 1)/du
+2e-12 @k7 (g2) mode 2 = -(1/u) d(mode 1)/du
+1e-12 @k8 (g2) mode 2 = -(1/u) d(mode 1)/du
+3e-11 @k9 (g2) mode 2 = -(1/u) d(mode 1)/du
+2e-12 @k1 (g3) mode 0 = -(phi + u dphi/du)
+4e-12 @k2 (g3) mode 0 = -(phi + u dphi/du)
+2e-11 @k3 (g3) mode 0 = -(phi + u dphi/du)
+4e-11 @k4 (g3) mode 0 = -(phi + u dphi/du)
+3e-11 @k5 (g3) mode 0 = -(phi + u dphi/du)
+3e-11 @k6 (g3) mode 0 = -(phi + u dphi/du)
+2e-10 @k7 (g3) mode 0 = -(phi + u dphi/du)
+7e-12 @k8 (g3) mode 0 = -(phi + u dphi/du)
+8e-09 @k9 (g3) mode 0 = -(phi + u dphi/du)
 1e-12 (g4) Poisson
 1e-12 (g5) Newtonian at u = 1
 1e-12 (g6) continuity at internal joints

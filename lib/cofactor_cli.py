@@ -473,37 +473,75 @@ def judge(T, cfg, res):
     """Is the outcome of one config the expected one? Returns (as_expected, text for the summary line).
     expect = PASS (default) | FAIL | INCOMPLETE. With expect = FAIL, expect_fail_rows (one row-name prefix per line) names
     the rows that must fail against their bars: exactly these must fail, and nothing else may be wrong. A setup or
-    extraction error, a row without a bar or a bar without its row never satisfies an expected failure."""
+    extraction error, a row without a bar or a bar without its row never satisfies an expected failure.
+
+    reverse_rows (one row-name prefix per line) names the rows that need reverse-mode AD. On a backend with reverse mode
+    they are rows like any other. On a forward-only backend (Dual, or the forward-only Enzyme fallback build) the expected
+    outcome changes in exactly one way: these rows, and no others, are NOT RUN. A config that expects PASS is then expected
+    to end INCOMPLETE; a config that expects FAIL must still fail on its expect_fail_rows that are not reverse rows.
+    Nothing is excused beyond that: a failing row, a NOT RUN row that is not declared, a declared row that matches no row
+    of the results are all unexpected."""
     exp = tval(T, cfg, "expect", "PASS").strip().upper() or "PASS"
     if exp not in ("PASS", "FAIL", "INCOMPLETE"):
         raise Fail(f"{T.name} {cfg}: unknown expect = {exp!r} (PASS, FAIL or INCOMPLETE)", 4)
     want = [l.strip() for l in lines(tval(T, cfg, "expect_fail_rows"))]
     if want and exp != "FAIL":
         raise Fail(f"{T.name} {cfg}: expect_fail_rows needs expect = FAIL (it is {exp})", 4)
+    rev = [l.strip() for l in lines(tval(T, cfg, "reverse_rows"))]
     word = WORD.get(res.rc, f"exit {res.rc}")
-    failing = [r for r in res.P.rows if r.kind == "fail"]
-    wrong = [r.name + " (" + r.verdict.split(":")[0].rstrip(")") + ")" for r in res.P.rows if r.kind == "fail_other"] + list(res.P.other_failures)
+    rows = res.P.rows
+    failing = [r for r in rows if r.kind == "fail"]
+    notrun = [r for r in rows if r.kind == "notrun"]
+    wrong = [r.name + " (" + r.verdict.split(":")[0].rstrip(")") + ")" for r in rows if r.kind == "fail_other"] + list(res.P.other_failures)
+    is_rev = lambda name: any(name.startswith(w) for w in rev)
+    fwd_only = res.backend == "dual" or res.fwd_only
+    fwd_note = ""
+    if rev and res.rc in (0, 1, 2):
+        unmatched = [w for w in rev if not any(r.name.startswith(w) for r in rows)]
+        if unmatched:
+            return False, f"reverse_rows names no row of the results: {_names(unmatched)}"
+        if fwd_only:
+            ran = [r for r in rows if is_rev(r.name) and r.kind != "notrun"]
+            undeclared = [r for r in notrun if not is_rev(r.name)]
+            if ran:
+                return False, f"declared in reverse_rows but run on a forward-only backend: {_names(ran)}"
+            if undeclared:
+                return False, f"not run, and not declared in reverse_rows: {_names(undeclared)}"
+            fwd_note = (f"forward-only backend ({'Dual' if res.backend == 'dual' else 'Enzyme forward-only build'}): "
+                        f"not run, needs reverse mode: {_names([r for r in notrun])}")
+            want = [w for w in want if not is_rev(w) and not any(v.startswith(w) for v in rev)] if exp == "FAIL" else want
+            if exp == "PASS" or (exp == "FAIL" and not want and tval(T, cfg, "expect_fail_rows").strip()):
+                # every expected failure is a reverse row: nothing that can fail here, INCOMPLETE is the expected outcome
+                if res.rc == 2:
+                    return True, f"expected on a {fwd_note}"
+                detail = ": " + _names([r.name for r in failing] + wrong) if res.rc == 1 else ""
+                return False, f"expected INCOMPLETE on a forward-only backend (reverse_rows not run), got {word}{detail}"
+    join = lambda text: text + (f"; {fwd_note}" if fwd_note else "")
     if exp == "FAIL":
         if res.rc != 1:
             return False, f"expected FAIL{' on ' + _names(want) if want else ''}, got {word}"
         if not want:
             if not failing:
                 return False, f"expected a row to fail against its bar; the failures are of another kind: {_names(wrong)}"
-            return True, "expected; any failing row is accepted: name the rows with expect_fail_rows"
+            return True, join("expected; any failing row is accepted: name the rows with expect_fail_rows")
         missing = [w for w in want if not any(r.name.startswith(w) for r in failing)]
         extra = [r.name for r in failing if not any(r.name.startswith(w) for w in want)] + wrong
+        if not fwd_note and notrun:
+            extra += [r.name + " (NOT RUN)" for r in notrun]
         if missing or extra:
             parts = ([f"expected to fail but did not: {_names(missing)}"] if missing else []) + \
                     ([f"fails besides the expected rows: {_names(extra)}"] if extra else [])
             return False, "; ".join(parts)
-        return True, f"expected: fails on {_names(want)}"
+        return True, join(f"expected: fails on {_names(want)}")
     if word == exp:
         return True, ""
     detail = ""
     if res.rc == 1:
         detail = ": " + _names([r.name for r in failing] + wrong)
     elif res.rc == 2:
-        detail = ": not run: " + _names([r for r in res.P.rows if r.kind == "notrun"])
+        detail = ": not run: " + _names(notrun)
+        if notrun and not rev:
+            detail += " (rows that need reverse mode can be declared with reverse_rows)" if any("reverse" in r.verdict for r in notrun) else ""
     return False, f"expected {exp}{detail}"
 
 
@@ -642,7 +680,7 @@ def do_run(S, T, cfgs, src, accept=False):
             print(f"cofactor: {e}")
             res[cfg] = RunResult(e.code)
     print("===== summary")
-    bad = []
+    bad, fwd_incomplete = [], []
     for cfg, r in res.items():
         try:
             ok, why = judge(T, cfg, r)
@@ -650,12 +688,22 @@ def do_run(S, T, cfgs, src, accept=False):
             ok, why, r.rc = False, str(e), e.code
         if not ok:
             bad.append(cfg)
+        elif r.rc == 2 and (tval(T, cfg, "expect", "PASS").strip().upper() or "PASS") != "INCOMPLETE":
+            fwd_incomplete.append(cfg)
         note = (f"   ({why})" if why else "") if ok else f"   <-- UNEXPECTED: {why}"
         if r.bars_note:
             note += f"   [{r.bars_note}]"
         print(f"  {T.name} {cfg:24s} {WORD.get(r.rc, r.rc)}{note}")
     print(f"cofactor run {T.name}: {len(res) - len(bad)}/{len(res)} configs as expected")
-    return 0 if not bad else max(res[c].rc for c in bad) or 1
+    if bad:
+        return max(res[c].rc for c in bad) or 1
+    if fwd_incomplete:
+        # as expected is not the same as verified: the exit code stays 2 so that no script reads this run as a pass
+        print(f"cofactor run {T.name}: INCOMPLETE (exit 2): {len(fwd_incomplete)} config(s) have rows that need reverse-mode AD, "
+              f"which this backend does not have; everything that can run here came out as expected. Run with Clang + Enzyme "
+              f"for the full check.")
+        return 2
+    return 0
 
 
 def job_banner(commit, dirty, frozen):

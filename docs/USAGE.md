@@ -206,7 +206,8 @@ defines = SOFTENING_VARIANT=2
 Each `[config:NAME]` is one compile-and-run; `defines` become `-D` flags for the harness and the copied code. Add
 `expect = FAIL` for a config that must be caught, and name the rows that have to fail with `expect_fail_rows` (one
 row-name prefix per indented line): the config is then "as expected" only if exactly these rows fail against their
-bars. Section 8 lists every key.
+bars. A check with rows that need reverse-mode AD names them with `reverse_rows`: on the Dual backend these rows are
+`NOT RUN` and the run is reported as INCOMPLETE, as expected, with exit code 2. Section 8 lists every key.
 
 ### 4.5 Run it
 
@@ -292,7 +293,9 @@ directory containing `target.ini`, a name under `$COFACTOR_TARGETS`, or a shippe
 `{build}/Config.sh`: its `NAME` / `NAME=VALUE` lines become `-D` flags, so the copied code sees the build's macros),
 `harness_optimize` (default `-O2`; set it to the build's optimisation flags; `-ffp-contract=off` is always added),
 `expect` (`PASS`|`FAIL`|`INCOMPLETE`), `expect_fail_rows` (with `expect = FAIL`: the row-name prefixes that must fail,
-one per line; anything else that fails is unexpected); `[vars]` adds placeholders.
+one per line; anything else that fails is unexpected), `reverse_rows` (the row-name prefixes of rows that need
+reverse-mode AD, one per line; on a forward-only backend exactly these rows are `NOT RUN`, the expected outcome of a
+config that expects `PASS` is `INCOMPLETE`, and `cofactor run` exits 2); `[vars]` adds placeholders.
 
 **Placeholders** in recipes, `harness_flags`, `harness_args`: `{src}` `{build}` `{dumprun}` `{gen}` `{work}` `{target}`
 `{project}` `{cfg}` `{cofactor}` `{lib}` `{plugin}` `{clang}`, every `[vars]` key (project < check < site), every key of
@@ -318,5 +321,7 @@ the config section; `{name:q}` gives the value's words shell-quoted. `${VAR}` is
 | `FAIL (no bar ...)` | the harness records a row that `bars.txt` does not cover: add a bar, or `info <row-name prefix>` if the row is only reported |
 | `BARS CHANGED since the previous run` | `bars.txt` differs from the last run of this check and config; the previous verdict and the changed lines are shown. Not an error, but a loosened bar needs a written reason |
 | `<-- UNEXPECTED: fails besides the expected rows` | a config with `expect = FAIL` fails on rows not named in `expect_fail_rows` |
+| `INCOMPLETE   (expected on a forward-only backend ...)`, exit 2 | the rows named in `reverse_rows` need reverse-mode AD, which the Dual backend does not have. Everything else came out as expected; the full check needs Clang + Enzyme |
+| `<-- UNEXPECTED: not run, and not declared in reverse_rows` | a row is `NOT RUN` for another reason than a missing reverse mode (a `not_run()` placeholder, a skipped branch): make it run, or, if it needs reverse mode, name it in `reverse_rows` |
 | `'build' compiles or runs code: only inside a batch job` | the site requires batch jobs: use `cofactor submit` |
 | a row fails by exactly 1.0 or 2.0 | often a scale problem (dividing by something that is ~0, e.g. a vanishing momentum); check the magnitudes before suspecting the code |

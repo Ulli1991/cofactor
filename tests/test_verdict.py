@@ -44,8 +44,8 @@ class TestParseAndJudge(unittest.TestCase):
     def tearDown(self):
         cli.tval = self._tval
 
-    def judge(self, rc, text, **kv):
-        return cli.judge(FakeTarget(**kv), "cfg", cli.RunResult(rc, cli.parse_results(text), backend="enzyme"))
+    def judge(self, rc, text, backend="enzyme", fwd_only=False, **kv):
+        return cli.judge(FakeTarget(**kv), "cfg", cli.RunResult(rc, cli.parse_results(text), backend=backend, fwd_only=fwd_only))
 
     def test_parse_rows_with_bars_in_names(self):
         text = results([("(g5) Newtonian at u = 1: |phi + 1|", 1e-16, "PASS (bar 1e-12)"),
@@ -106,6 +106,61 @@ class TestParseAndJudge(unittest.TestCase):
     def test_expect_fail_rows_need_expect_fail(self):
         with self.assertRaises(cli.Fail):
             self.judge(0, results([("(a) x", 0, "PASS (bar 1e-14)")]), expect="PASS", expect_fail_rows="(a)")
+
+    # ---- rows that need reverse mode: the expected outcome depends on the backend (audit finding 5)
+    COOL = [("0 copied code", 0, "PASS (bar 0e+00)"), ("(1) hand dLambda/dT = AD", 1e-16, "PASS (bar 1e-12)"),
+            ("(3) AD reverse = forward on Lambda(T)", 0, "NOT RUN (Dual backend is forward-only; needs Enzyme reverse mode)")]
+
+    def test_reverse_rows_on_a_forward_only_backend_incomplete_is_expected(self):
+        ok, why = self.judge(2, results(self.COOL), backend="dual", reverse_rows="(3) AD reverse = forward")
+        self.assertTrue(ok, why)
+        self.assertIn("forward-only", why)
+        self.assertIn("(3) AD reverse = forward", why)
+        # the Enzyme forward-only fallback build counts as forward-only too
+        ok, why = self.judge(2, results(self.COOL), backend="enzyme", fwd_only=True, reverse_rows="(3)")
+        self.assertTrue(ok, why)
+
+    def test_without_reverse_rows_incomplete_stays_unexpected(self):
+        ok, why = self.judge(2, results(self.COOL), backend="dual")
+        self.assertFalse(ok)
+        self.assertIn("(3) AD reverse = forward", why)
+
+    def test_only_the_declared_rows_may_be_not_run(self):
+        rows = self.COOL + [("(1) TODO: hand derivative = AD", 0, "NOT RUN (template placeholder: replace with real comparison)")]
+        ok, why = self.judge(2, results(rows), backend="dual", reverse_rows="(3)")
+        self.assertFalse(ok)
+        self.assertIn("(1) TODO", why)
+
+    def test_reverse_rows_do_not_excuse_an_incomplete_run_with_reverse_mode(self):
+        ok, why = self.judge(2, results(self.COOL), backend="enzyme", reverse_rows="(3)")
+        self.assertFalse(ok)
+        full = self.COOL[:2] + [("(3) AD reverse = forward on Lambda(T)", 1e-16, "PASS (bar 1e-12)")]
+        ok, why = self.judge(0, results(full), backend="enzyme", reverse_rows="(3)")
+        self.assertTrue(ok, why)
+
+    def test_reverse_rows_that_name_no_row_are_reported(self):
+        for backend in ("dual", "enzyme"):
+            full = self.COOL[:2] + [("(3) AD reverse = forward on Lambda(T)", 1e-16, "PASS (bar 1e-12)")]
+            ok, why = self.judge(0, results(full), backend=backend, reverse_rows="(9) no such row")
+            self.assertFalse(ok)
+            self.assertIn("(9) no such row", why)
+
+    def test_a_failure_is_never_excused_by_reverse_rows(self):
+        rows = [("(1) hand dLambda/dT = AD", 4.8, "FAIL (bar 1e-12)"), self.COOL[2]]
+        ok, why = self.judge(1, results(rows), backend="dual", reverse_rows="(3)")
+        self.assertFalse(ok)
+        self.assertIn("(1) hand dLambda/dT", why)
+
+    def test_expected_failure_together_with_reverse_rows(self):
+        rows = [("(1) hand dLambda/dT = AD", 4.8, "FAIL (bar 1e-12)"), self.COOL[2]]
+        ok, why = self.judge(1, results(rows), backend="dual", expect="FAIL", expect_fail_rows="(1)", reverse_rows="(3)")
+        self.assertTrue(ok, why)
+        self.assertIn("forward-only", why)
+        # an expected-fail row that is itself a reverse-mode row cannot fail on a forward-only backend: INCOMPLETE is expected
+        ok, why = self.judge(2, results(self.COOL), backend="dual", expect="FAIL", expect_fail_rows="(3)", reverse_rows="(3)")
+        self.assertTrue(ok, why)
+        ok, why = self.judge(2, results(self.COOL), backend="enzyme", expect="FAIL", expect_fail_rows="(3)", reverse_rows="(3)")
+        self.assertFalse(ok)
 
     def test_harness_exit_code_must_agree_with_its_report(self):
         # exit 0 without a report, or with failing rows in the report, is no PASS

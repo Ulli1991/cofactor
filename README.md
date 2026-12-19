@@ -78,7 +78,8 @@ re-typed to `cofactor::Dual`. This is a convenience for laptops and has limits t
   with an independent reference to a few ulp; `tests/test_dual.cc` checks both, operation by operation. Nothing compares
   the primal of the Dual copy with the double copy at run time;
 - forward mode only: rows that need reverse mode are declared `not_run(...)`, print `NOT RUN` and make the run
-  INCOMPLETE (exit 2), never PASS;
+  INCOMPLETE (exit 2), never PASS. A check names these rows in `reverse_rows`; the summary then reports the config as
+  `INCOMPLETE (expected on a forward-only backend ...)` and anything else that is missing or failing as unexpected;
 - code that does not survive the re-typing does not compile: unions with `double` members, `long double`, a cast to
   `float` (it would drop the derivative), `lgamma`/`tgamma`, and any function the header does not overload. Integer
   casts such as `(int)(x * n)` for table lookups work;

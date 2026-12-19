@@ -50,6 +50,17 @@ A config that must be caught sets `expect = FAIL` and names the rows that have t
 The run is "as expected" only if exactly these rows fail against their bars. Another failing row, a named row that
 passes, a missing row or a setup error is reported as unexpected.
 
+Rows that need reverse-mode AD are named in `[target]` (or per config):
+
+    reverse_rows =
+        (3) Enzyme reverse = forward
+
+The harness records such a row with `rec()` where reverse mode exists and declares it with
+`not_run(name, cofactor::no_reverse_reason())` where it does not. With Enzyme they are rows like any other. On a
+forward-only backend (Dual, or the forward-only Enzyme fallback build) the expected outcome is then INCOMPLETE with
+exactly these rows `NOT RUN`: the summary says so and `cofactor run` exits 2, since the check was not completed. A row
+that is `NOT RUN` without being named here, a named row that matches no row, and every failure stay unexpected.
+
 ## Enzyme tips
 - Pass structs element by element or as arrays; by-value struct shadows can alias.
 - Globals that are not differentiated: `__attribute__((used)) void *__enzyme_inactive_global_X = (void *)&X;`

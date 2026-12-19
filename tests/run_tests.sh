@@ -154,8 +154,12 @@ COFACTOR_WORK=$TMP/work ./bin/cofactor run examples/kepler_symplectic/symplectic
 grep -q "2/2 configs as expected" $TMP/run.log || { cat $TMP/run.log; rc=1; }
 # without Enzyme, c_cooling's reverse-mode row cannot run: the clean config must come out INCOMPLETE, never PASS
 if ! ./bin/cofactor check-env 2>/dev/null | grep -q "^ad_backend: enzyme"; then
-    COFACTOR_WORK=$TMP/work ./bin/cofactor run examples/c_cooling/cooling -c clean > $TMP/run2.log 2>&1
-    grep -q "clean  *INCOMPLETE" $TMP/run2.log || { cat $TMP/run2.log; rc=1; }
+    # ... and that is the declared, expected outcome there (reverse_rows): 2/2 as expected, exit code 2
+    COFACTOR_WORK=$TMP/work ./bin/cofactor run examples/c_cooling/cooling > $TMP/run2.log 2>&1; run2_rc=$?
+    [ $run2_rc -eq 2 ] || { echo "TEST FAIL: c_cooling on a forward-only backend must exit 2 (incomplete), got $run2_rc"; rc=1; }
+    grep -Eq "clean +INCOMPLETE +\(expected on a forward-only backend" $TMP/run2.log || { cat $TMP/run2.log; rc=1; }
+    grep -Eq "planted_bug +FAIL +\(expected: fails on .*forward-only backend" $TMP/run2.log || { cat $TMP/run2.log; rc=1; }
+    grep -q "2/2 configs as expected" $TMP/run2.log || { echo "TEST FAIL: c_cooling 2/2 as expected on a forward-only backend"; rc=1; }
 fi
 echo "== template check must never pass untouched"
 mkdir -p $TMP/t_tmpl_proj/TODO/path/to

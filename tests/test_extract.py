@@ -164,6 +164,170 @@ class TestFunctions(Base):
             self.X.block("pp_bad_else.h", "pp.c", "/* mid */", "/* stop */", expect_dropped=1)
 
 
+AMBIG = """\
+#ifdef USE_NEW_FORCE
+double force(double a, double b)
+{
+    return a - b;   /* NEW */
+}
+#else
+double force(double a, double b)
+{
+    return a + b;   /* OLD */
+}
+#endif
+#if 0
+double dead(double x) { return 42 * x; }
+#else
+double alive(double x) { return 43 * x; }
+#endif
+#if 1
+double alive1(double x) { return 44 * x; }
+#else
+double dead1(double x) { return 45 * x; }
+#endif
+/* double commented(double x) { return 1; }
+double commented2(double x) { return 2; }
+*/
+#define DEFINE_K(name, expr) double name(double u) { return expr; }
+DEFINE_K(kern, 1 - u)
+template <typename T>
+T tfun(T x) { return x * x; }
+namespace N {
+double g(double x)
+{
+#ifdef A
+    if(x > 0) {
+#else
+    if(x >= 0) {
+#endif
+        x = 2 * x;
+    }
+    return x;
+}
+double h(double x) { return 3 * x; }
+}
+double multi(double x) { return x; } double second_on_line(double x) { return -x; }
+double kr(x) double x; { return x; }
+double unbalanced(double x)
+{
+#ifdef B
+    if(x > 0) {
+#endif
+        x = 2 * x;
+#ifdef B
+    }
+#endif
+    return x;
+}
+double after_unbalanced(double x) { return 5 * x; }
+double closes_in_arm(double x)
+{
+#ifdef C
+    return x; }
+#else
+    return -x; }
+#endif
+__attribute__((always_inline)) static inline double attr(double x) noexcept(true)
+{
+    return 6 * x;
+}
+MY_DECL(hot) double two_groups(double x) { return 7 * x; }
+"""
+
+
+class TestFunctionAmbiguity(Base):
+    """audit 2026-12-19, finding 4: function() must not copy a wrong block and report success"""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "src" / "a.c").write_text(AMBIG)
+
+    def fn(self, *item):
+        self.X.functions("o.h", [("a.c",) + item])
+        return self.out("o.h")
+
+    def test_two_definitions_under_ifdef_else_need_nth(self):
+        with self.assertRaises(extract.ExtractError) as c:
+            self.fn(r"^double force\(", "double force(double a, double b)")
+        msg = str(c.exception)
+        self.assertIn("2 matches", msg)
+        self.assertIn("USE_NEW_FORCE", msg)   # the message names the preprocessor arms
+        self.assertIn("nth", msg)             # and how to choose
+        self.assertIn("NEW", self.fn(r"^double force\(", "double force(double a, double b)", 0))
+        old = self.fn(r"^double force\(", "double force(double a, double b)", 1)
+        self.assertIn("OLD", old)
+        self.assertNotIn("NEW", old)
+        with self.assertRaises(extract.ExtractError):
+            self.fn(r"^double force\(", "double force(double a, double b)", 2)
+
+    def test_regex_without_a_name_matching_many_lines(self):
+        with self.assertRaises(extract.ExtractError) as c:
+            self.fn(r".*double", "double whatever(double a, double b)")
+        self.assertIn("matches", str(c.exception))
+
+    def test_function_in_if_0_is_refused(self):
+        for rx, sig in ((r"^double dead\(", "double dead(double x)"), (r"^double dead1\(", "double dead1(double x)")):
+            with self.assertRaises(extract.ExtractError) as c:
+                self.fn(rx, sig)
+            self.assertIn("never compiled", str(c.exception))
+            self.assertIn("allow_inactive", str(c.exception))
+        self.assertIn("42 * x", self.fn(r"^double dead\(", "double dead(double x)", {"allow_inactive": True}))
+        # the live arms next to them are fine
+        self.assertIn("43 * x", self.fn(r"^double alive\(", "double alive(double x)"))
+        self.assertIn("44 * x", self.fn(r"^double alive1\(", "double alive1(double x)"))
+
+    def test_match_inside_a_block_comment_is_not_code(self):
+        with self.assertRaises(extract.ExtractError) as c:
+            self.fn(r"^double commented2\(", "double commented2(double x)")
+        self.assertIn("comment", str(c.exception))
+
+    def test_macro_invocation_does_not_get_the_next_functions_body(self):
+        with self.assertRaises(extract.ExtractError) as c:
+            self.fn(r"^DEFINE_K\(kern", "double kern(double u)")
+        msg = str(c.exception)
+        self.assertIn("parenthesis groups", msg)
+        self.assertIn("block()", msg)
+        # an attribute or noexcept(...) group is part of one signature
+        self.assertIn("6 * x", self.fn(r"^__attribute__\(\(always_inline\)\) static inline double attr\(", "static double attr(double x)"))
+        # a macro with arguments in front of a real signature must be declared
+        with self.assertRaises(extract.ExtractError):
+            self.fn(r"^MY_DECL\(hot\) double two_groups\(", "double two_groups(double x)")
+        self.assertIn("7 * x", self.fn(r"^MY_DECL\(hot\) double two_groups\(", "double two_groups(double x)", {"paren_groups": 2}))
+
+    def test_brace_in_each_arm_of_an_ifdef_does_not_swallow_the_next_function(self):
+        t = self.fn(r"^double g\(", "double g(double x)")
+        self.assertIn("if(x >= 0) {", t)
+        self.assertTrue(t.rstrip().endswith("return x;\n}"))
+        self.assertNotIn("3 * x", t)          # the following function h
+        self.assertEqual(extract.brace_depth_change(t.split("\n")), 1)  # one more '{' than '}' as text: one per arm
+
+    def test_arms_with_different_brace_balance_are_refused(self):
+        with self.assertRaises(extract.ExtractError) as c:
+            self.fn(r"^double unbalanced\(", "double unbalanced(double x)")
+        self.assertIn("brace depth", str(c.exception))
+        self.assertIn("block()", str(c.exception))
+        with self.assertRaises(extract.ExtractError) as c:
+            self.fn(r"^double closes_in_arm\(", "double closes_in_arm(double x)")
+        self.assertIn("#if", str(c.exception))
+
+    def test_second_function_on_the_closing_line_is_not_copied(self):
+        t = self.fn(r"^double multi\(", "double multi(double x)")
+        self.assertEqual(t, "double multi(double x) { return x; }\n")
+
+    def test_declaration_list_before_the_body_is_refused(self):
+        with self.assertRaises(extract.ExtractError) as c:
+            self.fn(r"^double kr\(", "double kr(double x)")
+        self.assertIn("';'", str(c.exception))
+
+    def test_output_of_plain_functions_is_byte_stable(self):
+        # manifests of existing checks hash this text: the stricter parser must not change it
+        self.assertEqual(self.fn(r"^double h\(", "double h(double x)"), "double h(double x) { return 3 * x; }\n")
+        self.X.functions("f.h", [("code.c", r"^double f\(", "double f(double x)")])
+        self.assertEqual(self.out("f.h"), 'double f(double x)\n{\n    const char *s = "a } brace in a string";\n'
+                         "    /* a } brace in a comment */\n    if(x > 0) {return A * x;}\n    return B * x;\n}\n")
+
+
 class TestVariantAndManifest(Base):
     def test_variant_ok(self):
         self.X.functions("f.h", [("code.c", r"^double f\(", "double f(double x)")])

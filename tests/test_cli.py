@@ -118,6 +118,28 @@ class Project(unittest.TestCase):
         S = cli.load_site()
         self.assertIn((Path(self.tmp.name) / "work").resolve(), [p.resolve() for p in cli.workdir(S, T, "a", self.proj).parents])
 
+    def test_ambiguous_function_is_an_extraction_error_exit_3(self):
+        import contextlib
+        import io
+        c = self.proj / ".cofactor" / "checks" / "chk"
+        (self.proj / "code.c").write_text("#ifdef NEW\ndouble f(double x) { return 2 * x; }\n#else\ndouble f(double x) { return x; }\n#endif\n")
+        (c / "spec.py").write_text(
+            "import sys, extract\n"
+            "def spec(X, src):\n"
+            "    X.functions('ext.h', [('code.c', r'^double f\\(', 'double f(double x)')])\n"
+            "if __name__ == '__main__':\n"
+            "    extract.run(spec, sys.argv)\n"
+        )
+        S = cli.load_site()
+        T = cli.load_target("chk")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), self.assertRaises(cli.Fail) as ctx:
+            cli.do_extract(S, T, "a", cli.resolve_src(T, "a", None, True))
+        self.assertEqual(ctx.exception.code, 3)
+        self.assertIn("EXTRACTION ERROR", buf.getvalue())
+        self.assertIn("2 matches, need exactly 1", buf.getvalue())
+        self.assertFalse((c / "manifest.txt").exists())   # nothing was accepted
+
     def test_ad_backend_auto_enzyme_dual(self):
         with tempfile.TemporaryDirectory() as d:
             fake_plugin = Path(d) / "ClangEnzyme.so"

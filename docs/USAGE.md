@@ -102,7 +102,13 @@ if __name__ == "__main__":
 
 - `X.functions(out, [(file, signature_regex, new_signature), ...])` copies whole functions; the body is verbatim, only
   the signature line is replaced (use it to drop attributes such as `static inline` prefixes or GPU macros, or to change
-  how global arrays are passed). `{arg}` in the new signature keeps the name of a single `int` argument.
+  how global arrays are passed). `{arg}` in the new signature keeps the name of a single `int` argument. The regex
+  must match exactly one line of code. If the function is defined several times (typically under `#ifdef X` and
+  `#else`), extraction stops and lists the matches with their preprocessor arms; choose one with a fourth element,
+  `(file, regex, new_signature, 1)` or `(..., {"nth": 1})`. cofactor does not evaluate `#if` conditions, so make the
+  choice follow the config yourself (the spec receives the source directory and can read the build's config file). A
+  match inside `#if 0` is refused (`{"allow_inactive": True}` overrides). A macro invocation such as `DEFINE_K(kern, ...)`
+  is not a signature: use `X.block` for macro-generated functions.
 - `X.block(out, file, start_marker, stop_marker, ...)` copies lines from a unique start marker up to a stop marker:
   constants, tables, a block of a loop body. Options: `include_stop`, `start_after` (search after another unique marker),
   `expect_dropped`/`expect_closed` (preprocessor `#if/#endif` repairs you expect when a block starts or ends inside an
@@ -111,8 +117,8 @@ if __name__ == "__main__":
   replacements: a control arm with one term corrected, or instrumentation such as an iteration counter.
 - `X.literal(out, text)` writes a fixed file.
 
-Extraction stops with exit 3 if a marker is missing or not unique, a function's braces do not balance, or a preprocessor
-repair differs from what you declared. Each block is hashed into a manifest; when the source changes later, the run
+Extraction stops with exit 3 if a marker is missing or not unique, a function's braces do not balance or balance
+differently in the arms of an `#if` inside its body, or a preprocessor repair differs from what you declared. Each block is hashed into a manifest; when the source changes later, the run
 stops with "target changed: <block>" until you look at the change and rerun with `--accept`.
 
 ### 4.2 `harness.cc`: what to check
@@ -300,6 +306,9 @@ the config section; `{name:q}` gives the value's words shell-quoted. `${VAR}` is
 | symptom | cause and fix |
 |---|---|
 | `EXTRACTION ERROR: ... 0 matches` / `2 matches` | the marker moved or is not unique: pick a more specific marker |
+| `EXTRACTION ERROR: ... N matches, need exactly 1 ([nth=0] line ...: inside '#ifdef X' ...)` | the function is defined more than once: make the regex specific or pick one with `nth` (section 4.1) |
+| `EXTRACTION ERROR: ... parenthesis groups between the matched line and the body` | the regex matched a macro invocation, not a signature (the next function's body would be copied): match the real signature, or use `X.block` |
+| `EXTRACTION ERROR: ... arms of the #if ... change the brace depth differently` | the end of the function depends on a macro: extract it with `X.block` and explicit markers |
 | `target changed: <block>` | the source changed since the last run: review the change, rerun with `--accept` |
 | `preprocessor repair ... spec expects ...` | the block starts or ends inside an `#if`: set `expect_dropped`/`expect_closed` |
 | `full build failed ... retrying forward-only` | Enzyme could not build reverse mode; rows under `#ifndef FWD_ONLY` are skipped, exit 2 |

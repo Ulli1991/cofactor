@@ -20,7 +20,7 @@ cofactor finds the project by walking up from the current directory (or -C DIR).
 CHECK: a name in the current project, a directory with target.ini, a name in $COFACTOR_TARGETS (':'-separated), or a
 shipped example (examples/<project>/<check>). SRC: the source tree under test; default: the project root (or the check's
 default_src). Site configuration (machine, toolchain, batch system): $COFACTOR_SITE, ~/.config/cofactor/site.ini, or
-<cofactor>/site.ini (template: site.example.ini). Exit codes: 0 pass, 1 fail, 2 incomplete (reverse mode not built),
+<cofactor>/site.ini (template: site.example.ini). $COFACTOR_WORK overrides the work directory. Exit codes: 0 pass, 1 fail, 2 incomplete (reverse mode not built),
 3 extraction error, 4 setup error.
 """
 import argparse
@@ -69,13 +69,23 @@ def find_project(start):
     return None
 
 
+def _work_override(S):
+    """$COFACTOR_WORK replaces [paths] work of any site file: a private work directory for one run or one user"""
+    w = os.environ.get("COFACTOR_WORK", "").strip()
+    if w:
+        if not S.has_section("paths"):
+            S.add_section("paths")
+        S.set("paths", "work", w)
+    return S
+
+
 def load_site():
     cands = [os.environ.get("COFACTOR_SITE"), Path.home() / ".config" / "cofactor" / "site.ini", ROOT / "site.ini"]
     for c in cands:
         if c and Path(c).is_file():
             S = ini(c)
             S.path = Path(c).resolve()
-            return S
+            return _work_override(S)
     # Workstation zero-config fallback when no site.ini exists: allow Dual-AD checks out of the box
     S = configparser.ConfigParser(interpolation=None)
     S.optionxform = str

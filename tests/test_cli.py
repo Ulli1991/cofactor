@@ -106,6 +106,18 @@ class Project(unittest.TestCase):
         b = cli.workdir(S, T, "a", self.proj / "y")
         self.assertNotEqual(a, b)
 
+    def test_cofactor_work_overrides_the_site_work_directory(self):
+        # a private work directory per run must be possible with any site file (the default /tmp/cofactor-work is shared)
+        T = cli.load_target("chk")
+        os.environ["COFACTOR_WORK"] = str(Path(self.tmp.name) / "private_work")
+        try:
+            S = cli.load_site()
+            self.assertIn(Path(self.tmp.name).resolve() / "private_work", [p.resolve() for p in cli.workdir(S, T, "a", self.proj).parents])
+        finally:
+            os.environ.pop("COFACTOR_WORK")
+        S = cli.load_site()
+        self.assertIn((Path(self.tmp.name) / "work").resolve(), [p.resolve() for p in cli.workdir(S, T, "a", self.proj).parents])
+
     def test_ad_backend_auto_enzyme_dual(self):
         with tempfile.TemporaryDirectory() as d:
             fake_plugin = Path(d) / "ClangEnzyme.so"

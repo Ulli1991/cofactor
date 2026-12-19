@@ -254,6 +254,9 @@ harness_args = {dumprun}/output/state_dump.bin {cfg}
 | | `job_env`, `submit`, `header` | batch variable that marks a job, submit command, job-script header lines |
 | `[paths]` | `work` | where builds, dumps, extractions and results go |
 
+The environment variable `COFACTOR_WORK` overrides `[paths] work` (and the built-in default `/tmp/cofactor-work`, which
+is shared between users and concurrent runs): set it to give one run or one user a private work directory.
+
 `cofactor submit` writes a job that runs frozen copies of cofactor and of the check, so editing either while the job
 waits in the queue does not change what runs.
 

@@ -7,9 +7,12 @@ adjoint. It is second order on smooth flow (measured below). The check in `.cofa
 for each kind of claim cofactor can check, and one planted bug for each kind.
 
 ```
-cofactor run examples/euler1d/claims        # the check: clean code and every planted bug, about 30 s
-bash examples/euler1d/run_all.sh            # from a checkout: the check and the three measurements below, about 60 s
+cofactor run examples/euler1d/claims        # the check: clean code and every planted bug
+bash examples/euler1d/run_all.sh            # from a checkout: the check and the three measurements below
 ```
+
+The check took 25 to 45 s in three runs and `run_all.sh` 60 to 110 s, depending on the load of the machine. Nearly all
+of it is compile time: ten configs at about 3 s each, and ten small programs for the measurements.
 
 All numbers on this page were measured on 2026-12-20 on one laptop (Intel Core i9-9980HK, Apple clang 17, `-O2
 -ffp-contract=off`) with the dual-number backend. Nothing here was run with Enzyme.

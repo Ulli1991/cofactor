@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The three measurements that go with examples/euler1d: what a convergence test sees of each planted bug, what a
 # finite-difference check sees of the smallest one, and what a full Jacobian costs by finite differences and by
-# forward-mode AD. Needs a C++14 compiler ($CXX, default c++); nothing else. Prints to stdout; about 30 s on a laptop.
+# forward-mode AD. Needs a C++14 compiler ($CXX, default c++); nothing else. Prints to stdout; 35 s on a laptop, mostly compile time.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 lib="${COFACTOR_LIB:-$here/../../../lib}"

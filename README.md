@@ -63,9 +63,12 @@ Notes that belong to this table:
   What the tool contributed is that the check existed for all nine kernels.
 - The kernel 8 bug was found by running the shipped example unchanged. Until then the example listed kernel 8 as
   expected to pass.
-- After the fixes, 8 of the 93 rows are still above the bar of 1e-12, at 3e-12 to 7e-10, all close to the kernel
-  edge u = 1 (row (g3) for six kernels, rows (g1) and (g2) for kernel 9). No bug is claimed for them. Whether the bar is
-  too tight for these rows has not been settled on this branch.
+- With a single bar of 1e-12, 8 of the 93 rows stay above it after the fixes, at 3e-12 to 7e-10, all close to the
+  kernel edge u = 1 (row (g3) for six kernels, rows (g1) and (g2) for kernel 9). These are rounding and not bugs: the
+  hand-coded side alone, without AD, already exceeds 1e-12 there. The example therefore carries one bar per kernel,
+  taken from a computed bound on the rounding error (`error_estimate.cc` next to the harness). With these bars the
+  check reports 9 of 9 configs as expected on GIZMO cfb162cdf, with kernel 8 as an expected failure until the fix
+  is merged upstream.
 - Two other shipped GIZMO checks (`stella_cloud_wind_fb`, `mhd_face`) are not listed. There is no public record that
   they found a bug.
 
@@ -183,7 +186,11 @@ and submits the job.
 Where no Enzyme plugin is configured, or the compiler is AppleClang, the harness includes the copied code a second
 time with `double` re-typed to `cofactor::Dual`. Limits:
 
-- forward mode only. A row that needs reverse mode is `NOT RUN`, and the run is then INCOMPLETE (exit 2), never PASS;
+- forward mode only. A check declares the rows that need reverse mode with `reverse_rows` in its `target.ini`. Such
+  a row is `NOT RUN`, and the run is then INCOMPLETE (exit 2), never PASS. INCOMPLETE counts as expected for a config
+  whose only missing rows are the declared ones;
+- a `(float)` or `(double)` cast of a re-typed value is a compile error, because it would drop the derivative
+  without a trace. Integer casts are allowed;
 - the differentiated code is a second compile of the copied text. `examples/euler1d` compares its values with the
   double code bit for bit in row 0; the other examples do not;
 - code with unions or `long double` does not compile after the re-typing, and `memcpy` between a `double` array and a
@@ -197,7 +204,7 @@ Status on the dual backend, Apple clang 17, 2026-12-20, unless stated otherwise.
 |---|---|---|
 | `examples/euler1d/claims` | one row for each kind of claim on a 1D Euler solver, eight planted bugs, one forward-only config | 10/10 configs as expected |
 | `examples/kepler_symplectic/symplectic` | softened two-body kick-drift-kick step: force from potential, symplectic Jacobian, angular momentum | clean PASS, planted bug FAIL |
-| `examples/c_cooling/cooling` | hand-coded derivative and Newton Jacobian of a tabulated cooling function | planted bug FAIL; clean INCOMPLETE, because one row needs reverse mode |
+| `examples/c_cooling/cooling` | hand-coded derivative and Newton Jacobian of a tabulated cooling function | planted bug FAIL; clean INCOMPLETE on a forward-only backend, as expected, because one row needs reverse mode (2 of 2 configs as expected, exit code 2) |
 | `examples/gizmo/gravity_kernel` | GIZMO `kernel_gravity`: force, tidal term and dphi/dh against AD of the potential, Poisson, continuity | needs a GIZMO tree (`-s <tree>`); found the bugs below; see the note under the table there |
 | `examples/gizmo/kernel` | GIZMO SPH kernels: `dwk` against AD | needs a GIZMO tree; all 27 configs INCOMPLETE without reverse mode (run of 2026-12-19) |
 | `examples/gizmo/stella_cloud_wind_fb` | feedback deposition kernels of a GIZMO development branch | needs that branch; the harness re-types the calling code; not run for this release |

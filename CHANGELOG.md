@@ -21,7 +21,7 @@ First public release.
 Known limits of this release:
 
 - Tested for this release only with the dual backend (Apple clang 17, x86_64). The Enzyme path was not run.
-- `examples/c_cooling` reports INCOMPLETE on the dual backend where its `target.ini` expects PASS, because one row
-  needs reverse mode.
+- `examples/c_cooling` reports INCOMPLETE on the dual backend, as its `target.ini` now expects for a forward-only
+  backend, because one row needs reverse mode. `cofactor run` then exits with code 2.
 - `examples/gizmo/mhd_face` and `examples/gizmo/stella_cloud_wind_fb` need sources and a cluster setup that are not
   part of this repository and were not run for this release.

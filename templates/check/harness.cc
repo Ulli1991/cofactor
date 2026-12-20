@@ -43,13 +43,13 @@ int main(int argc, char **argv)
         if(have_rev)
         {
             double r = cofactor::rev_deriv([](double u) { return primal_ns::my_function(u); }, x);
-            rec("(2) Enzyme reverse = forward", fabs(r - d) / fmax(fabs(d), 1e-300), w);
+            rec("(2) AD reverse = forward", fabs(r - d) / fmax(fabs(d), 1e-300), w);
         }
     }
-    not_run("(1) TODO: hand derivative = Enzyme", "template placeholder: replace with real comparison");
+    not_run("(1) TODO: hand derivative = AD", "template placeholder: replace with real comparison");
     if(!have_rev)
     {
-        not_run("(2) Enzyme reverse = forward", cofactor::no_reverse_reason());
+        not_run("(2) AD reverse = forward", cofactor::no_reverse_reason());
     }
     return cofactor_report("TODO_check_name");
 }

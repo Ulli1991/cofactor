@@ -46,10 +46,15 @@ my_code/
 
 ```
 export PATH=<cofactor>/bin:$PATH
-cp <cofactor>/site.example.ini ~/.config/cofactor/site.ini   # machine: clang + Enzyme plugin, modules, batch system
-cofactor check-env
-cofactor run examples/kepler_symplectic/symplectic           # or 'cofactor submit ...' on a cluster
+cofactor check-env                                           # which compiler, which AD backend, which checks
+cofactor run examples/kepler_symplectic/symplectic
 ```
+
+On a laptop or workstation nothing else is needed: without a site file cofactor uses the host compiler and, where no
+Enzyme plugin is configured, the forward-mode Dual backend (see below). A cluster with modules, an Enzyme plugin and a
+batch system is described once in a site file; then `cofactor submit ...` replaces `cofactor run ...`:
+
+    mkdir -p ~/.config/cofactor && cp <cofactor>/site.example.ini ~/.config/cofactor/site.ini    # then edit every path in it
 
 In [`examples/kepler_symplectic/integrator.h`](examples/kepler_symplectic/integrator.h), a softened 2-body kick-drift-kick (`kdk_step`) routine claims three exact discretisation identities:
 1. **Conservative force:** $\mathbf{a}(\mathbf{r}) = -\nabla \Phi(\mathbf{r})$ for Plummer-softened gravity.
@@ -59,11 +64,17 @@ In [`examples/kepler_symplectic/integrator.h`](examples/kepler_symplectic/integr
 Under `planted_bug`, the closing kick evaluates gravity at the predicted position $\mathbf{r}_0 + \Delta t\,\mathbf{v}_0$ instead of $\mathbf{r}_1$ (the $\tfrac{1}{2}\Delta t^2\,\mathbf{a}_0$ is missing). The scheme stays second-order accurate, so a convergence test passes (measured order 2.00 for both the clean and the bugged step), whereas `cofactor` shows the broken identities on a single call:
 
 ```
-0 finite primal step                                          n=6  max_rel=0.000e+00 | PASS (bar 1e-14)
-(a) conservative force: a(r) = -dPhi/dr (AD)                  n=6  max_rel=1.321e-16 | PASS (bar 1e-14)
-(b) symplectic Jacobian: M^T J M = J (AD 6x6 map)             n=6  max_rel=1.821e+00 | FAIL (bar 1e-14)
-(c) angular momentum conserved: r1 x v1 = r0 x v0             n=6  max_rel=2.146e-01 | FAIL (bar 1e-14)
+0 finite primal step                                                                         n=     6 max_rel=0.000e+00  at state=0 dt=0.05 | PASS (bar 1e-14)
+(a) conservative force: a(r) = -dPhi/dr (AD)                                                 n=     6 max_rel=1.321e-16  at state=2 dt=0.05 | PASS (bar 1e-14)
+(b) symplectic Jacobian: M^T J M = J (AD 6x6 phase-space map)                                n=     6 max_rel=1.821e+00  at state=1 dt=0.20 | FAIL (bar 1e-14)
+(c) angular momentum conserved: r1 x v1 = r0 x v0                                            n=     6 max_rel=2.146e-01  at state=1 dt=0.20 | FAIL (bar 1e-14)
+===== summary
+  kepler_symplectic/symplectic clean                    PASS
+  kepler_symplectic/symplectic planted_bug              FAIL   (expected: fails on (b) symplectic Jacobian; (c) angular momentum conserved)
+cofactor run kepler_symplectic/symplectic: 2/2 configs as expected
 ```
+
+(The rows are those of `planted_bug`; the round-off digits of row (a) depend on the machine.)
 
 Expected summary across both configurations: `clean` **PASS**, `planted_bug` **FAIL** (and `examples/c_cooling/cooling` provides a minimal plain-C Newton Jacobian check).
 

@@ -1,7 +1,8 @@
 # Installing cofactor
 
-cofactor itself is Python 3.6+ (standard library only) and a few C++ headers; nothing to compile. It needs a clang with the
-Enzyme plugin for the same LLVM major version.
+cofactor itself is Python 3.6+ (standard library only) and a few C++ headers; nothing to compile. The full tool needs a
+clang with the Enzyme plugin for the same LLVM major version. Without Enzyme (a laptop, AppleClang) skip section 1: the
+forward-mode Dual backend needs only a C++14 compiler and no site file; its limits are listed in the README.
 
 ## 1. clang + Enzyme
 Tested: clang/LLVM 18.1.8, Enzyme commit `b1d93d0b` (v0.0.302 era), Release build, plugin `ClangEnzyme-18.so`.
@@ -18,15 +19,28 @@ clang as a module, `-DLLVM_DIR=$(dirname $(which clang))/../lib/cmake/llvm` usua
 ## 2. cofactor
     git clone https://github.com/Ulli1991/cofactor
     export PATH=$PWD/cofactor/bin:$PATH
-    mkdir -p ~/.config/cofactor && cp cofactor/site.example.ini ~/.config/cofactor/site.ini   # then edit it
+    cofactor check-env                 # workstation, no site file: host compiler, Dual backend unless a plugin is set
+
+On a cluster, or to use Enzyme, describe the machine once:
+
+    mkdir -p ~/.config/cofactor && cp cofactor/site.example.ini ~/.config/cofactor/site.ini   # then edit every path in it
     cofactor check-env
+
+The site file is looked for at `$COFACTOR_SITE`, `$XDG_CONFIG_HOME/cofactor/site.ini` (default
+`~/.config/cofactor/site.ini`) and `<cofactor>/site.ini`. `check-env` exits 4 while the file still contains the
+`/path/to/...` placeholders of the example.
 
 `site.ini` describes the machine: module loads (`prelude`), the clang and plugin paths, placeholders such as `mpirun`,
 whether compute steps must run in a batch job (`require_batch`) and the batch header for `cofactor submit`.
 
 ## 3. Smoke test
-    cofactor submit examples/c_cooling/cooling      # or: cd cofactor/examples/c_cooling && cofactor run cooling
-Expected: `clean` PASS, `planted_bug` FAIL (a deliberately wrong derivative must be caught).
+`cofactor check-env` prints the smoke test for this machine. With Enzyme:
+
+    cofactor submit examples/c_cooling/cooling      # or: cofactor run examples/c_cooling/cooling
+Expected: `clean` PASS, `planted_bug` FAIL (a deliberately wrong derivative must be caught), `2/2 configs as expected`.
+
+With the Dual backend: `cofactor run examples/kepler_symplectic/symplectic`, same expectation. `c_cooling` has one row
+that needs reverse mode; there it ends `INCOMPLETE (expected on a forward-only backend ...)` with exit code 2.
 
 ## Notes
 - Harnesses are compiled with `-ffp-contract=off`; build the code under test the same way when the harness has to

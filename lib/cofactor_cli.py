@@ -81,8 +81,33 @@ def _work_override(S):
     return S
 
 
+def site_candidates():
+    """where a site file is looked for, in order: $COFACTOR_SITE, $XDG_CONFIG_HOME/cofactor/site.ini (default
+    ~/.config/cofactor/site.ini), <cofactor>/site.ini"""
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    conf = Path(xdg) if xdg else Path.home() / ".config"
+    return [os.environ.get("COFACTOR_SITE"), conf / "cofactor" / "site.ini", ROOT / "site.ini"]
+
+
+def site_problems(S):
+    """values of the site file that are still the placeholders of site.example.ini"""
+    out = []
+    for sec in S.sections():
+        for key, val in S.items(sec):
+            if "/path/to/" in val:
+                out.append(f"[{sec}] {key} = {val.strip()}")
+    return out
+
+
+def require_edited_site(S):
+    bad = site_problems(S)
+    if bad:
+        raise Fail(f"the site file {S.path} still contains placeholder paths of site.example.ini: {'; '.join(bad)}. Edit them "
+                   f"(delete enzyme_plugin to use the Dual backend), or remove the file: on a workstation none is needed", 4)
+
+
 def load_site():
-    cands = [os.environ.get("COFACTOR_SITE"), Path.home() / ".config" / "cofactor" / "site.ini", ROOT / "site.ini"]
+    cands = site_candidates()
     for c in cands:
         if c and Path(c).is_file():
             S = ini(c)
@@ -226,7 +251,9 @@ def sh(S, script, log, timeout, cwd=None, harness=False):
 def require_batch(S, what):
     if S.get("batch", "require_batch", fallback="no").lower() in ("yes", "true", "1"):
         if not os.environ.get(S.get("batch", "job_env", fallback="SLURM_JOB_ID")):
-            raise Fail(f"'{what}' compiles or runs code: only inside a batch job on this site (require_batch = yes); use 'cofactor submit'")
+            raise Fail(f"'{what}' compiles or runs code, and the site file {S.path} allows that only inside a batch job "
+                       f"(require_batch = yes). On a cluster: 'cofactor submit {' '.join(sys.argv[2:]) or '<check>'}'. On a "
+                       f"workstation: set 'require_batch = no' in [batch] of the site file, or remove the site file", 4)
 
 
 def tail(path, n=10):
@@ -634,9 +661,10 @@ def run_harness(S, T, cfg, src, accept=False):
         if backend != "enzyme" or (not is_enzyme_compile_error(log_txt) and tval(T, cfg, "allow_fwd_fallback", "enzyme") != "always"):
             print(tail(W / "compile.log", 15))
             if backend == "dual" and ("__enzyme_fwddiff" in log_txt or "__enzyme_autodiff" in log_txt):
-                raise Fail(f"harness compile of {cfg} failed under Dual AD ({backend_why}): this check calls raw __enzyme_* "
-                           f"without COFACTOR_DUAL_AD support; configure Clang+Enzyme or add Dual AD support to harness.cc "
-                           f"(see {W / 'compile.log'})", 4)
+                raise Fail(f"harness compile of {cfg} failed under Dual AD ({backend_why}): harness.cc calls __enzyme_fwddiff / "
+                           f"__enzyme_autodiff directly, which only exist with the Enzyme plugin. Use cofactor::fwd_deriv / "
+                           f"fwd_grad / fwd_jacobian of cofactor_ad.h (docs/USAGE.md section 4.2), which work with both "
+                           f"backends, or configure Clang + Enzyme (see {W / 'compile.log'})", 4)
             raise Fail(f"harness compile of {cfg} failed (C++/toolchain error; see {W / 'compile.log'})", 4)
         print(f"compile {cfg}: Enzyme reverse-mode failed (exit {rc}, {W / 'compile.log'}); retrying forward-only: reverse rows will be REVERSE SKIPPED")
         rc = sh(S, base + " -DFWD_ONLY", W / "compile_fwd.log", timeout=1800, harness=True)
@@ -712,6 +740,10 @@ def job_banner(commit, dirty, frozen):
 
 
 def do_submit(S, T, cfgs, src, accept=False):
+    submit = S.get("batch", "submit", fallback="sbatch").split()
+    if not submit or shutil.which(submit[0]) is None:
+        raise Fail(f"the batch submit command {(submit or ['(empty)'])[0]!r} ([batch] submit of {S.path}) is not installed here: "
+                   f"nothing was submitted. On a machine without a batch system use 'cofactor run {' '.join(sys.argv[2:])}'", 4)
     base = Path(os.path.expandvars(S.get("paths", "work"))) / T.name
     base.mkdir(parents=True, exist_ok=True)
     stamp = f"{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
@@ -738,7 +770,7 @@ def do_submit(S, T, cfgs, src, accept=False):
     job.write_text(f"#!/bin/bash\n#SBATCH -J cof_{T.name.replace('/', '_')}\n#SBATCH -o {base}/job_{stamp}_%j.out\n{hdr}\n"
                    f"{job_banner(commit, bool(dirty), frozen)}\n"
                    f"export COFACTOR_SITE={shlex.quote(str(S.path))}\n{' '.join(shlex.quote(x) for x in cmd)}\n")
-    r = subprocess.run(S.get("batch", "submit", fallback="sbatch").split() + [str(job)], stdout=subprocess.PIPE,
+    r = subprocess.run(submit + [str(job)], stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, universal_newlines=True)
     print(r.stdout.strip())
     print(f"job script {job}; output {base}/job_{stamp}_<jobid>.out")
@@ -760,7 +792,20 @@ def do_check_env(S):
     P = find_project(START)
     print(f"project: {P if P else '(none: not inside a directory tree with .cofactor/)'}")
     print(f"checks: {', '.join(all_targets())}")
-    print("smoke test: 'cofactor submit examples/c_cooling/cooling' (or 'cofactor run ...' where computing is allowed)")
+    batch = rb.lower() in ("yes", "true", "1")
+    verb = "submit" if batch else "run"
+    if backend == "dual":
+        print(f"smoke test: 'cofactor {verb} examples/kepler_symplectic/symplectic' (forward mode only: 2/2 configs as expected, exit 0)")
+        print("            examples/c_cooling/cooling has a reverse-mode row: on this backend it ends INCOMPLETE as expected, exit 2")
+    else:
+        print(f"smoke test: 'cofactor {verb} examples/c_cooling/cooling' (2/2 configs as expected, exit 0)")
+    bad = site_problems(S)
+    if bad:
+        print(f"cofactor: SITE FILE NOT EDITED: {S.path} still contains placeholder paths of site.example.ini:")
+        for b in bad:
+            print(f"    {b}")
+        print("    edit them (delete enzyme_plugin to use the Dual backend), or remove the file: on a workstation none is needed")
+        return 4
     return 0 if (p_found or backend == "dual") else 4
 
 
@@ -831,6 +876,7 @@ def main(argv=None):
         S = load_site()
         if a.cmd == "check-env":
             return do_check_env(S)
+        require_edited_site(S)
         T = load_target(a.target)
         cfgs = a.config or configs(T)
         bad = [c for c in cfgs if c not in configs(T)]
@@ -856,3 +902,15 @@ def main(argv=None):
     except Fail as e:
         print(f"cofactor: {e}")
         return e.code
+    except OSError as e:
+        # a path that cannot be created, read or written (work directory, frozen copy, job script): a setup error
+        work = ""
+        try:
+            work = os.path.expandvars(load_site().get("paths", "work", fallback=""))
+        except Exception:
+            pass
+        hint = ""
+        if work and str(getattr(e, "filename", "") or "").startswith(work.rstrip("/")):
+            hint = f" (inside the work directory {work}: set [paths] work in the site file, or COFACTOR_WORK, to a directory you can write)"
+        print(f"cofactor: setup error: {e.__class__.__name__}: {e.strerror or e}: {getattr(e, 'filename', '') or ''}{hint}")
+        return 4

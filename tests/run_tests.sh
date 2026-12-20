@@ -169,7 +169,7 @@ EOF
 ./bin/cofactor init -C $TMP/t_tmpl_proj > /dev/null 2>&1 || rc=1
 COFACTOR_WORK=$TMP/work ./bin/cofactor run $TMP/t_tmpl_proj/.cofactor/checks/example -s $TMP/t_tmpl_proj > $TMP/tmpl.log 2>&1
 tmpl_rc=$?
-if [ $tmpl_rc -eq 0 ] || ! grep -q "(1) TODO: hand derivative = Enzyme.*NOT RUN" $TMP/tmpl.log; then
+if [ $tmpl_rc -eq 0 ] || ! grep -q "(1) TODO: hand derivative = AD.*NOT RUN" $TMP/tmpl.log; then
     echo "TEST FAIL: untouched template row (1) did not stay NOT RUN (exit $tmpl_rc)"
     cat $TMP/tmpl.log
     rc=1

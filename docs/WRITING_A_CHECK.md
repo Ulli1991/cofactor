@@ -53,7 +53,7 @@ passes, a missing row or a setup error is reported as unexpected.
 Rows that need reverse-mode AD are named in `[target]` (or per config):
 
     reverse_rows =
-        (3) Enzyme reverse = forward
+        (3) AD reverse = forward
 
 The harness records such a row with `rec()` where reverse mode exists and declares it with
 `not_run(name, cofactor::no_reverse_reason())` where it does not. With Enzyme they are rows like any other. On a

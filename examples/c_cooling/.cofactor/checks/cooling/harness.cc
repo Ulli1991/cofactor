@@ -43,7 +43,7 @@ int main(int argc, char **argv)
             [](double x) { return primal_ns::cooling_lambda(x); },
             [](cofactor::ADScalar x) { return ad_ns::cooling_lambda(x); },
             T);
-        rec("(1) hand dLambda/dT = Enzyme (relative)", fabs(dL - e) / fmax(fabs(e), 1e-300), w);
+        rec("(1) hand dLambda/dT = AD (relative)", fabs(dL - e) / fmax(fabs(e), 1e-300), w);
         /* 2: Newton derivative of the backward-Euler residual */
         double T0 = 2 * T, n2dt = 1e20;
         double hR = cooling_residual_dT(T, T0, n2dt);
@@ -51,17 +51,17 @@ int main(int argc, char **argv)
             [&](double x) { return primal_ns::cooling_residual(x, T0, n2dt); },
             [&](cofactor::ADScalar x) { return ad_ns::cooling_residual(x, cofactor::ADScalar(T0), cofactor::ADScalar(n2dt)); },
             T);
-        rec("(2) hand dR/dT (Newton) = Enzyme (relative)", fabs(hR - eR) / fmax(fabs(eR), 1e-300), w);
+        rec("(2) hand dR/dT (Newton) = AD (relative)", fabs(hR - eR) / fmax(fabs(eR), 1e-300), w);
         /* 3: reverse mode agrees with forward mode */
         if(have_rev)
         {
             double r = cofactor::rev_deriv([](double x) { return primal_ns::cooling_lambda(x); }, T);
-            rec("(3) Enzyme reverse = forward on Lambda(T)", fabs(r - e) / fmax(fabs(e), 1e-300), w);
+            rec("(3) AD reverse = forward on Lambda(T)", fabs(r - e) / fmax(fabs(e), 1e-300), w);
         }
     }
     if(!have_rev)
     {
-        not_run("(3) Enzyme reverse = forward on Lambda(T)", cofactor::no_reverse_reason());
+        not_run("(3) AD reverse = forward on Lambda(T)", cofactor::no_reverse_reason());
     }
     return cofactor_report("c_cooling");
 }

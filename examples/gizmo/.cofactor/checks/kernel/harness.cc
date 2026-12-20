@@ -2,7 +2,7 @@
 // Checks, for one KERNEL_FUNCTION and NUMDIMS (compile-time defines of the config):
 //   row 0: mode 0 (wk and dwk together) gives bitwise the values of mode -1 (wk only) and mode +1 (dwk only);
 //   (k)  : the hand-coded dwk equals AD's d(wk)/du times hinv4/hinv3 (dwk carries hinv4, wk carries hinv3);
-//   (k)  : Enzyme reverse mode equals forward mode.
+//   (k)  : AD reverse mode equals forward mode (needs Enzyme).
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -58,17 +58,17 @@ int main(int argc, char **argv)
             kernel_main(u, hinv3, hinv4, &dd, &d1, +1);
             rec("0 kernel_main: mode 0 = modes -1/+1, bitwise (1 = differs)", (w0 == w1 && d0 == d1) ? 0 : 1, w);
             double fw = cofactor::fwd_deriv(wk_primal, wk_ad, u);
-            rec("(k) hand dwk = Enzyme d(wk)/du x hinv4/hinv3 (scale KERNEL_NORM hinv4)", fabs(d1 - fw * (hinv4 / hinv3)) / scale, w);
+            rec("(k) hand dwk = AD d(wk)/du x hinv4/hinv3 (scale KERNEL_NORM hinv4)", fabs(d1 - fw * (hinv4 / hinv3)) / scale, w);
             if(have_rev)
             {
                 double rv = cofactor::rev_deriv(wk_primal, u);
-                rec("(k) Enzyme reverse = forward on wk(u)", fabs(rv - fw) / (KERNEL_NORM * hinv3), w); /* d(wk)/du carries KERNEL_NORM hinv3 */
+                rec("(k) AD reverse = forward on wk(u)", fabs(rv - fw) / (KERNEL_NORM * hinv3), w); /* d(wk)/du carries KERNEL_NORM hinv3 */
             }
         }
     }
     if(!have_rev)
     {
-        not_run("(k) Enzyme reverse = forward on wk(u)", cofactor::no_reverse_reason());
+        not_run("(k) AD reverse = forward on wk(u)", cofactor::no_reverse_reason());
     }
     return cofactor_report("example_kernel");
 }

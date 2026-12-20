@@ -4,4 +4,4 @@
 # a line that does not parse stops the run (setup error), it is never skipped.
 0 0 copied code runs
 1e-12 (1)
-1e-12 (2) Enzyme reverse = forward
+1e-12 (2) AD reverse = forward

@@ -22,35 +22,33 @@ the discretisation you meant, and points to the term and input where it is not.
 
 ```
 export PATH=<cofactor>/bin:$PATH
-mkdir -p ~/.config/cofactor && cp <cofactor>/site.example.ini ~/.config/cofactor/site.ini   # edit it, see section 7
-cofactor check-env           # finds the Enzyme plugin? which checks are visible?
+cofactor check-env           # compiler, AD backend (Enzyme or Dual), visible checks, the smoke test for this machine
 cofactor list                # checks of the current project and the shipped examples
+cofactor run examples/kepler_symplectic/symplectic
 ```
 
-Run the self-contained example. On a laptop or workstation (`require_batch = no` in the site file):
-
-```
-cd <cofactor>/examples/c_cooling
-cofactor run cooling
-```
-
-On a cluster where compute steps must run in jobs (`require_batch = yes`):
-
-```
-cofactor submit examples/c_cooling/cooling
-```
-
-Expected summary:
+On a laptop or workstation no site file is needed: cofactor uses the host compiler and, without an Enzyme plugin, the
+forward-mode Dual backend. Expected summary:
 
 ```
 ===== summary
-  c_cooling/cooling clean           PASS
-  c_cooling/cooling planted_bug     FAIL
-cofactor run c_cooling/cooling: 2/2 configs as expected
+  kepler_symplectic/symplectic clean                    PASS
+  kepler_symplectic/symplectic planted_bug              FAIL   (expected: fails on (b) symplectic Jacobian; (c) angular momentum conserved)
+cofactor run kepler_symplectic/symplectic: 2/2 configs as expected
 ```
 
-`planted_bug` compiles a deliberately wrong derivative and is *expected* to fail (`expect = FAIL` in its config), so
-"2/2 as expected" means the tool both passes correct code and catches the wrong one.
+`planted_bug` compiles a deliberately wrong step and is *expected* to fail on exactly these rows (`expect = FAIL` and
+`expect_fail_rows` in its config), so "2/2 as expected" means the tool both passes correct code and catches the wrong one.
+
+`examples/c_cooling/cooling` is the smallest check with a reverse-mode row. With Enzyme it gives `clean PASS`,
+`planted_bug FAIL`. On the Dual backend that row cannot run: the summary says `INCOMPLETE (expected on a forward-only
+backend ...)` and the exit code is 2.
+
+On a cluster, or to use Enzyme, describe the machine in a site file (section 7) and, where compute steps must run in
+jobs (`require_batch = yes`), submit instead of run:
+
+    mkdir -p ~/.config/cofactor && cp <cofactor>/site.example.ini ~/.config/cofactor/site.ini   # then edit every path in it
+    cofactor submit examples/c_cooling/cooling
 
 ## 3. Setting up your own project
 
@@ -77,11 +75,27 @@ Inside the project, commands need no paths: the source tree defaults to the proj
 
 ## 4. Writing a check, step by step
 
-Example: `src/gravity.c` has a softened potential and the force that should be its derivative.
+Example: `src/gravity.c` has a softened potential and the force that should be its derivative. The whole example can be
+followed as written, with or without Enzyme.
 
 ```c
-double soft_phi(double u)   { /* potential, u = r/h */ ... }
-double soft_force(double u) { /* (1/u) dphi/du, hand-coded */ ... }
+#include <math.h>
+
+/* Plummer-softened potential of a unit mass, u = r/h */
+double soft_phi(double u)
+{
+    return -1.0 / sqrt(u * u + 1.0);
+}
+
+/* the force factor (1/u) dphi/du, hand-coded */
+double soft_force(double u)
+{
+#ifdef PLANTED_BUG
+    return 1.0 / (u * u + 1.0);                           /* wrong power: the check has to catch this */
+#else
+    return 1.0 / ((u * u + 1.0) * sqrt(u * u + 1.0));
+#endif
+}
 ```
 
 ### 4.1 `spec.py`: what to copy
@@ -128,36 +142,59 @@ stops with "target changed: <block>" until you look at the change and rerun with
 #include <cstdio>
 #include <cstdlib>
 #include <string>
-#include "cofactor_enzyme.h"
-#include "cofactor_checks.h"
+#include "cofactor_ad.h"       // cofactor::fwd_deriv, rev_deriv, has_reverse_ad: the same calls for Enzyme and Dual
+#include "cofactor_checks.h"   // rec(), not_run(), load_bars(), cofactor_report()
+namespace primal_ns {
+#include "ext_gravity.h"       // the copied code, as it is
+}
+#ifdef COFACTOR_DUAL_AD        // no Enzyme: a second copy with double re-typed to a dual number
+namespace dual_ns {
+#define double cofactor::Dual
 #include "ext_gravity.h"
+#undef double
+}
+namespace ad_ns = dual_ns;
+#else
+namespace ad_ns = primal_ns;
+#endif
 
 int main(int argc, char **argv)
 {
     std::string cfg = (argc > 1) ? argv[1] : "default";
-    if(!getenv("COFACTOR_BARS") || !load_bars(getenv("COFACTOR_BARS"), cfg)) return 4;
+    if(!getenv("COFACTOR_BARS") || !load_bars(getenv("COFACTOR_BARS"), cfg)) {return 4;}
     for(int i = 0; i < 4000; i++)
     {
-        double u = (i + 0.5) / 4000;
+        double u = 3.0 * (i + 0.5) / 4000;
         char w[64]; snprintf(w, sizeof(w), "%s u=%.6f", cfg.c_str(), u);
-        double dphi = __enzyme_fwddiff<double>((void *)soft_phi, u, 1.0);   /* d phi / du by Enzyme */
-        double hand = soft_force(u), ref = dphi / u;
-        rec("(1) force = (1/u) dphi/du", fabs(hand - ref) / fmax(fabs(ref), 1e-300), w);
-#ifndef FWD_ONLY
-        double r = __enzyme_autodiff<double>((void *)soft_phi, u);          /* reverse mode, same derivative */
-        rec("(2) Enzyme reverse = forward", fabs(r - dphi) / fmax(fabs(dphi), 1e-300), w);
-#endif
+        rec("0 copied code runs (1 = not finite)", std::isfinite(primal_ns::soft_phi(u)) && std::isfinite(primal_ns::soft_force(u)) ? 0 : 1, w);
+        double dphi = cofactor::fwd_deriv(                                   /* d phi / du by AD */
+            [](double x) { return primal_ns::soft_phi(x); },
+            [](cofactor::ADScalar x) { return ad_ns::soft_phi(x); },
+            u);
+        double hand = primal_ns::soft_force(u), ref = dphi / u;
+        rec("(1) force = (1/u) dphi/du", fabs(hand - ref) / fabs(ref), w);
     }
     return cofactor_report("my_code/softening");
 }
 ```
 
-- `__enzyme_fwddiff<double>((void *)f, x, dx, enzyme_const, c1, ...)` gives df/dx along `dx`; arguments marked
-  `enzyme_const` are not differentiated. `__enzyme_autodiff<double>((void *)f, x, ...)` is reverse mode.
+- `cofactor::fwd_deriv(f_double, f_ad, x)` gives df/dx with either backend: Enzyme differentiates the first function,
+  the Dual backend evaluates the second on a dual number. `fwd_grad` and `fwd_jacobian` do the same for several inputs
+  and outputs (`lib/cofactor_ad.h`). Code that uses `std::` functions adds `#define std cofactor_dual_std` around the
+  second include, as `templates/check/harness.cc` does.
+- Reverse mode exists only with Enzyme. Guard it and declare the row where it cannot run, and name the row in
+  `reverse_rows` of `target.ini` (section 4.4):
+
+      if(cofactor::has_reverse_ad()) {rec("(2) AD reverse = forward", fabs(cofactor::rev_deriv(f, u) - dphi) / fabs(dphi), w);}
+      ...
+      if(!cofactor::has_reverse_ad()) {not_run("(2) AD reverse = forward", cofactor::no_reverse_reason());}
+
+- Calling `__enzyme_fwddiff<double>((void *)f, x, dx, enzyme_const, c1, ...)` or `__enzyme_autodiff` directly is possible
+  in a check that only ever runs with Enzyme; on the Dual backend such a harness stops at compile time with a message.
 - `rec(name, error, where)` keeps the worst error per row name and where it happened. `relerr`/`relerr_s` give relative
   errors of vectors; NaN always counts as the worst value. `exclude(reason, where)` counts a record you could not check.
-- Put reverse-mode code under `#ifndef FWD_ONLY`: if Enzyme cannot compile reverse mode for your function, cofactor
-  rebuilds forward-only and the report says `REVERSE SKIPPED` (exit 2, incomplete).
+- If Enzyme cannot compile reverse mode for your function, cofactor rebuilds with `-DFWD_ONLY`: `has_reverse_ad()` is
+  then false, and the report says so (exit 2, incomplete).
 - Start with a "row 0" that shows the copied code behaves like the original: bitwise equality with outputs dumped from a
   real run (section 6) is the strong form. For checks on synthetic inputs, make the copied code see what the real build
   sees: `defines_from = {src}/Config.sh` (the code's macros) and `harness_optimize` (its optimisation flags); otherwise
@@ -167,8 +204,8 @@ int main(int argc, char **argv)
 
 ```
 # <threshold> [@config-tag] <row-name prefix>
-1e-12 (1) force = (1/u) dphi/du
-1e-12 (2) Enzyme reverse = forward
+0 0 copied code runs
+1e-13 (1) force = (1/u) dphi/du
 ```
 
 The longest matching prefix wins. A bar with `@tag` applies only to configs whose name matches `tag` on whole
@@ -199,8 +236,11 @@ harness_args = {cfg}
 [config:default]
 defines =
 
-[config:double_eps]
-defines = SOFTENING_VARIANT=2
+[config:planted_bug]
+defines = PLANTED_BUG
+expect = FAIL
+expect_fail_rows =
+    (1) force = (1/u) dphi/du
 ```
 
 Each `[config:NAME]` is one compile-and-run; `defines` become `-D` flags for the harness and the copied code. Add
@@ -216,19 +256,27 @@ cofactor extract softening -c default    # text only: see what gets copied (allo
 cofactor run softening                   # all configs; or: cofactor submit softening
 ```
 
+```
+===== summary
+  my_code/softening default                  PASS
+  my_code/softening planted_bug              FAIL   (expected: fails on (1) force = (1/u) dphi/du)
+cofactor run my_code/softening: 2/2 configs as expected
+```
+
 ## 5. Reading the results
 
 Each config writes `<work>/<project>/<check>/<source-tag>/<config>/` with `gen/` (the copied code), `extract.log`,
 `compile.log`, `results.txt` and the manifest. `results.txt` has one line per row:
 
 ```
-(1) force = (1/u) dphi/du      n=  4000 max_rel=7.500e-01  at default u=0.951625 | FAIL (bar 1e-12)
+(1) force = (1/u) dphi/du                                                                    n=  4000 max_rel=2.162e+00  at planted_bug u=2.999625 | FAIL (bar 1e-13)
 ```
 
 `n` is how often the row was evaluated, `max_rel` the worst value, `at` where it occurred (rerun exactly that input to
 investigate), then the verdict. The last line summarises PASS/FAIL counts, exclusions and whether reverse mode ran.
 
-Exit codes: 0 pass, 1 fail, 2 incomplete (reverse mode not built), 3 extraction error, 4 setup error.
+Exit codes: 0 pass, 1 fail, 2 incomplete (a row was declared `NOT RUN`, typically a reverse-mode row on a forward-only
+backend), 3 extraction error, 4 setup error (site file, bars file, compiler, work directory).
 `cofactor compare OLD NEW` compares two results files row by row (useful after porting or refactoring a harness).
 
 A failing row is a candidate, not yet a bug. First rule out the harness: does row 0 hold? Did the extraction copy the
@@ -323,5 +371,7 @@ the config section; `{name:q}` gives the value's words shell-quoted. `${VAR}` is
 | `<-- UNEXPECTED: fails besides the expected rows` | a config with `expect = FAIL` fails on rows not named in `expect_fail_rows` |
 | `INCOMPLETE   (expected on a forward-only backend ...)`, exit 2 | the rows named in `reverse_rows` need reverse-mode AD, which the Dual backend does not have. Everything else came out as expected; the full check needs Clang + Enzyme |
 | `<-- UNEXPECTED: not run, and not declared in reverse_rows` | a row is `NOT RUN` for another reason than a missing reverse mode (a `not_run()` placeholder, a skipped branch): make it run, or, if it needs reverse mode, name it in `reverse_rows` |
-| `'build' compiles or runs code: only inside a batch job` | the site requires batch jobs: use `cofactor submit` |
+| `'run' compiles or runs code, and the site file ... allows that only inside a batch job` | the site file sets `require_batch = yes`: use `cofactor submit` on a cluster; on a workstation set it to `no` or remove the site file |
+| `the site file ... still contains placeholder paths` | `site.example.ini` was copied but not edited: edit every `/path/to/...`, or remove the file (none is needed on a workstation) |
+| `__enzyme_fwddiff needs the Enzyme plugin` | the harness calls Enzyme directly but is compiled for the Dual backend: use `cofactor::fwd_deriv` and friends (section 4.2) |
 | a row fails by exactly 1.0 or 2.0 | often a scale problem (dividing by something that is ~0, e.g. a vanishing momentum); check the magnitudes before suspecting the code |

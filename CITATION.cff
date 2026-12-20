@@ -1,0 +1,26 @@
+# PLACEHOLDER lines must be filled in or deleted before the release. Zenodo reads .zenodo.json, not this file.
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "cofactor: checks of hand-written derivatives and identities in numerical code against automatic differentiation"
+type: software
+authors:
+  - family-names: "Steinwandel"
+    given-names: "Ulrich"
+    # affiliation: "PLACEHOLDER affiliation"
+    # orcid: "https://orcid.org/PLACEHOLDER-0000-0000-0000"
+    # email: "PLACEHOLDER e-mail"
+version: "0.1.0"
+# date-released: PLACEHOLDER, the day of the tag, as YYYY-MM-DD
+# doi: PLACEHOLDER, the Zenodo concept DOI, known after the first release
+license: BSD-3-Clause
+repository-code: "https://github.com/Ulli1991/cofactor"
+keywords:
+  - automatic differentiation
+  - verification
+  - numerical methods
+  - hydrodynamics
+  - Enzyme
+abstract: >-
+  cofactor runs pieces of a numerical C/C++ code on chosen inputs and compares what the code claims about itself
+  (hand-coded Jacobians, conservation and symmetry identities, booked energy changes, adjoints) with automatic
+  differentiation of the same code. A pass means that the declared relations hold at the inputs tried, to round-off.

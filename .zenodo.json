@@ -1,0 +1,22 @@
+{
+  "title": "cofactor: checks of hand-written derivatives and identities in numerical code against automatic differentiation",
+  "upload_type": "software",
+  "description": "cofactor runs pieces of a numerical C/C++ code on chosen inputs and compares what the code claims about itself (hand-coded Jacobians, conservation and symmetry identities, booked energy changes, adjoints) with automatic differentiation of the same code. A pass means that the declared relations hold at the inputs tried, to round-off.",
+  "creators": [
+    {
+      "name": "Steinwandel, Ulrich",
+      "affiliation": "PLACEHOLDER affiliation",
+      "orcid": "PLACEHOLDER-0000-0000-0000"
+    }
+  ],
+  "license": "BSD-3-Clause",
+  "access_right": "open",
+  "keywords": ["automatic differentiation", "verification", "numerical methods", "hydrodynamics", "Enzyme"],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/Ulli1991/cofactor",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    }
+  ]
+}

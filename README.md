@@ -1,33 +1,153 @@
 # cofactor
 
-**cofactor is a linter for physics implementations: it checks the real code against the mathematics it is meant to
-implement, using automatic differentiation.**
+cofactor runs pieces of a numerical C/C++ code on chosen inputs and compares what the code claims about itself with
+automatic differentiation (AD) of the same code: a hand-coded Jacobian against the derivative of the function it
+belongs to, a pair flux against its mirror image, a booked energy change against the gradient of the energy function.
 
-The intended use: you want to add a physical process to your code. You write down its equations, discretise them and
-implement them. cofactor then checks directly whether the implementation is correct with respect to that discretisation:
-is the force the derivative of the potential, the Jacobian of the implicit solver the derivative of its residual, the
-adjoint the exact transpose of the operator, the booked energy change the change of the energy function along the code's
-own rates, the flux invariant under a Galilean boost? It takes the code under test verbatim (never re-typed), runs it on
-synthetic inputs or on states dumped from a real run, and compares what the code claims with
-[Enzyme](https://enzyme.mit.edu) applied to the same code. Unlike a static linter it runs the code.
+A PASS means: the code satisfies the identities and derivative relations you declared, at the inputs tried, to
+round-off. It does not show that the code is the discretisation you intended, and it says nothing about accuracy. In an
+audit of this tool, integrators with wrong coefficients passed every row of the shipped examples; the first example
+below now ships such a case on purpose.
 
-What it does not do: decide whether the equations describe the physics well, or how accurate the discretisation is. That
-still needs physical tests and convergence studies. cofactor makes sure the code is the discretisation you wrote down.
+## What a run gives
 
-No test problem is needed. cofactor runs the extracted functions on chosen inputs (or on states dumped from a short real
-run, which only supplies inputs), not a simulation with a known answer such as a shock tube or a collapse. A direct test
-tells you whether the discretised physics gives the right result; cofactor tells you whether the code is the
-discretisation you meant, and it does so earlier and more precisely (which term, which line, which input), without
-designing a test problem. Use both: check process A with cofactor while implementing it, then run the physical tests.
+`cofactor run examples/euler1d/claims` checks a 280-line finite-volume Euler solver, first as written and then once for
+each of eight planted bugs. Each entry is the largest relative deviation over all inputs of the row. The bar is 1e-12
+for every row and was fixed before the first run.
 
-For now it is aimed at the GADGET/GIZMO/AREPO code family (GIZMO, GADGET-4, OpenGadget3, AREPO), where such pieces are
-numerous and usually tested only end to end. The core is general: it works on any C/C++ code that clang compiles, and
-wider coverage is possible.
+| row | clean code | with the planted bug of that kind | the planted bug |
+|---|---|---|---|
+| (1a) hand-coded flux Jacobian = AD | 6.5e-14 | 2.0e-8 | one coefficient wrong in the eighth digit |
+| (2a) pair flux antisymmetric | 0 | 5.2e+3 | one-sided signal speed |
+| (2b) step conserves mass, momentum, energy | 2.4e-17 | 4.0e-3 | the same bug |
+| (3) consistency F(U,U) = f(U) | 3.5e-15 | 4.0e-1 | adiabatic index typed as 1.4 |
+| (4) Galilean invariance of the step (AD) | 2.3e-16 | 2.6e-1 | signal speed in the lab frame |
+| (5) booked energy change = dE/dU . dU (AD) | 2.1e-16 | 7.0e-1 | factor 1/2 missing |
+| (6) hand-coded Newton Jacobian = AD | 6.4e-16 | 2.2e+2 | chain-rule factor missing |
+| (7a) adjoint identity <Dq, g> = <q, D^T g> | 2.6e-16 | 5.1e-1 | wrong spacing in the last cell |
+| (7b) hand-coded adjoint = transposed AD Jacobian | 0 | 9.6e-1 | the same bug |
+| all rows | pass | pass | predictor advances by dt instead of dt/2 |
 
-![cofactor workflow and how a bug shows up](docs/figures/workflow.png)
+Each planted bug fails the rows of its kind and no others. The bug in the last line passes all rows: it lowers the
+order of accuracy from 2.15 to 1.00, and no declared identity states what the predictor should be. A convergence test
+finds it at once. Of the other planted bugs, a convergence test with the standard settings (adiabatic index 1.4,
+fixed mesh) finds none: the measured order is 2.149 with and without each of them. Measured on 2026-12-20 with the
+dual-number backend on one laptop. The full tables, the scripts and the conditions are in
+[examples/euler1d](examples/euler1d/README.md).
 
-Like `.clang-format` or `.clang-tidy`, a project keeps its own small setup in a `.cofactor/` directory; cofactor is the tool
-that runs it.
+![largest relative deviation of every row, sorted, for the example and for the GIZMO gravity kernels](docs/figures/rows.png)
+
+Every point is one row of a report: 110 rows of the example above and 93 rows of the check of GIZMO's softened-gravity
+kernels, before and after the fixes listed under "Bugs found in production code". Rows that are exactly zero are drawn
+at 1e-17. The data are in `docs/figures/rows.tsv`, the script is `docs/figures/make_rows_figure.py`.
+
+## Bugs found in production code
+
+All four are in the softened-gravity and SPH kernels of [GIZMO](https://github.com/pfhopkins/gizmo)
+(`src/mesh/kernel.h`) and were found by the shipped check `examples/gizmo/gravity_kernel`. The values in the table were
+reproduced on 2026-12-20 with the dual backend on `kernel.h` of the public commit `ee64090f3`, the last one before
+the fixes.
+
+| bug | row that caught it | value (bar 1e-12) | reference | state |
+|---|---|---|---|---|
+| Wendland C6 kernel: softened potential four times too large, so the kernel radius was four times the requested softening | (g1) force = (1/u) dphi/du; (g5) potential at the kernel edge | 0.75; 3.0 | [issue 178](https://github.com/pfhopkins/gizmo/issues/178) | confirmed and fixed by the maintainer, [`7cbf4f99d`](https://github.com/pfhopkins/gizmo/commit/7cbf4f99dd8d5af6a2bf4b5e6bc1b0cc3753d553) |
+| Kernels 4 and 5: the SPH kernel bodies were swapped against the gravity kernels | (g4) Poisson equation of force and SPH kernel | 0.24; 0.32 | [issue 179](https://github.com/pfhopkins/gizmo/issues/179), item 1 | confirmed and fixed, [`97ae895d0`](https://github.com/pfhopkins/gizmo/commit/97ae895d0d7e01ca9dd01382ce92c7e2f7e0df6d) |
+| Cubic spline gravity: decimal constants truncated to 12 digits | (g1) force = (1/u) dphi/du; (g5) values at the kernel edge | 3.0e-12; 1.0e-12 | [issue 179](https://github.com/pfhopkins/gizmo/issues/179), item 2 | confirmed and fixed, [`2f0a3e160`](https://github.com/pfhopkins/gizmo/commit/2f0a3e160216f9f38f29342452a42c31f5e04adf) |
+| Kernel 8: wrong constant in the outer branch of the tidal term | (g2) tidal term = -(1/u) d(force)/du; (g5); (g6) continuity at the joint | 4.8; 4.8; 1.5 | [pull request 285](https://github.com/pfhopkins/gizmo/pull/285) | open on 2026-12-20 |
+
+Notes that belong to this table:
+
+- The third entry is physically negligible, as the report itself says. It is listed because it is an error of 3e-12,
+  which a finite-difference check cannot resolve.
+- The first, second and fourth are errors of order one. A finite-difference check of a few lines finds them as well.
+  What the tool contributed is that the check existed for all nine kernels.
+- The kernel 8 bug was found by running the shipped example unchanged. Until then the example listed kernel 8 as
+  expected to pass.
+- After the fixes, 8 of the 93 rows are still above the bar of 1e-12, at 3e-12 to 7e-10, all close to the kernel
+  edge u = 1 (row (g3) for six kernels, rows (g1) and (g2) for kernel 9). No bug is claimed for them. Whether the bar is
+  too tight for these rows has not been settled on this branch.
+- Two other shipped GIZMO checks (`stella_cloud_wind_fb`, `mhd_face`) are not listed. There is no public record that
+  they found a bug.
+
+## What it cannot do
+
+- It checks the code against itself. If the flux and its hand-coded Jacobian are both derived from the same wrong
+  formula, the row passes.
+- It checks the inputs you give it. AD follows the branch that was taken, so a clamp, a table edge or a limiter switch
+  that the inputs do not reach is not tested.
+- The code under test is a text copy of your functions, compiled as C++ inside a harness with macros and flags that
+  you set. It is not the production binary. C code is compiled as C++. A harness that reproduces dumped states of a
+  real run bit for bit closes that gap; of the shipped examples only `mhd_face` does that.
+- It does not replace convergence tests or physical test problems.
+
+## When finite differences are enough
+
+Measured in the same example (`examples/euler1d/studies`), on the flux Jacobian of 2000 states:
+
+- A central difference with a tuned step agrees with the hand-coded Jacobian to 2.8e-10 in the maximum norm, a forward
+  difference to 7.9e-8, AD with dual numbers to 7.2e-16. The planted bugs above, except the smallest, are errors
+  between 4e-3 and 5e+3, far above all three floors, and four of the rows that catch them use no derivative at all.
+  A finite-difference check can include the original file directly and needs no extraction and no second compile.
+- The smallest one (2.0e-8 in one coefficient) is invisible to forward differences. Central differences see it on
+  states with Mach number above 0.1, a factor 70 above their floor. They do not see it at lower Mach number, where the
+  affected entry is small against the round-off of the difference quotient. AD sees it at every state, a factor 2.4e6
+  above its floor.
+- Forward-mode AD is not faster than finite differences. A full Jacobian of one time step with 1536 inputs took 85 ms
+  by forward differences (1537 evaluations), 160 ms by central differences (3072 evaluations) and 174 ms by dual
+  numbers (1536 passes). Reverse mode computes the gradient of one scalar output in one sweep instead of one pass per
+  input. That needs Enzyme and was not measured for this release.
+
+AD is the better reference where an error is below about 1e-10 relative, where it sits in a small entry, or where no
+single step size suits all inputs. Elsewhere a finite-difference check of twenty lines does the job.
+
+## Install
+
+```
+pip install git+https://github.com/Ulli1991/cofactor        # or, in a checkout: pip install .
+cofactor check-env
+cofactor run examples/euler1d/claims
+```
+
+pip installs the Python driver, the C++ headers, the check templates and the examples. It does not install a compiler
+and it does not install Enzyme. You need:
+
+- Python 3.8 or newer (tested: 3.9 from a checkout, 3.14 installed), and `bash`;
+- a C++ compiler with C++17 support on the PATH, `clang++` or `g++`. Without a site file the driver calls `clang++`
+  if it exists and `g++` otherwise. The shipped examples compile as C++14; `lib/cofactor_kokkos.h` needs C++17. This is enough for forward-mode checks: without Enzyme, cofactor differentiates with dual numbers
+  (`lib/cofactor_dual.h`). Tested for this release: Apple clang 17 on an Intel Mac;
+- for reverse-mode rows and for code that does not survive the re-typing to dual numbers: clang with the
+  [Enzyme](https://enzyme.mit.edu) plugin of the same LLVM version, see [docs/INSTALL.md](docs/INSTALL.md). No
+  Enzyme build was run for this release.
+
+## Quick start
+
+From a checkout, with nothing installed (`<cofactor>` is the directory of the clone):
+
+```
+export PATH=<cofactor>/bin:$PATH
+cofactor check-env
+cofactor run examples/kepler_symplectic/symplectic
+cofactor run examples/euler1d/claims
+```
+
+The first run is the smallest example, a softened two-body kick-drift-kick step with one planted bug. It takes a few
+seconds and ends with `2/2 configs as expected`. Its rows (a) to (c) for the planted bug, from `results.txt`:
+
+```
+(a) conservative force: a(r) = -dPhi/dr (AD)                                                 n=     6 max_rel=1.321e-16  at state=2 dt=0.05 | PASS (bar 1e-14)
+(b) symplectic Jacobian: M^T J M = J (AD 6x6 phase-space map)                                n=     6 max_rel=1.821e+00  at state=1 dt=0.20 | FAIL (bar 1e-14)
+(c) angular momentum conserved: r1 x v1 = r0 x v0                                            n=     6 max_rel=2.146e-01  at state=1 dt=0.20 | FAIL (bar 1e-14)
+```
+
+The round-off digits of row (a) depend on the machine. The second run is the example of the table at the top and ends
+with `10/10 configs as expected`.
+
+A site file is optional on a workstation. A cluster with modules, an Enzyme plugin and a batch system is described
+once in a site file, see [docs/INSTALL.md](docs/INSTALL.md); `cofactor submit` then replaces `cofactor run`.
+
+## A check in your own code
+
+Like `.clang-format`, a project keeps its checks in a `.cofactor/` directory:
 
 ```
 my_code/
@@ -42,101 +162,66 @@ my_code/
         bars.txt                pass thresholds, fixed before the first run
 ```
 
-## Quick start & walkthrough: catching a subtle non-symplectic integrator bug
+`cofactor init` at the project root, `cofactor new <check>`, edit the four files, `cofactor run <check>`.
+A run has these steps:
 
-```
-export PATH=<cofactor>/bin:$PATH
-cofactor check-env                                           # which compiler, which AD backend, which checks
-cofactor run examples/kepler_symplectic/symplectic
-```
-
-On a laptop or workstation nothing else is needed: without a site file cofactor uses the host compiler and, where no
-Enzyme plugin is configured, the forward-mode Dual backend (see below). A cluster with modules, an Enzyme plugin and a
-batch system is described once in a site file; then `cofactor submit ...` replaces `cofactor run ...`:
-
-    mkdir -p ~/.config/cofactor && cp <cofactor>/site.example.ini ~/.config/cofactor/site.ini    # then edit every path in it
-
-In [`examples/kepler_symplectic/integrator.h`](examples/kepler_symplectic/integrator.h), a softened 2-body kick-drift-kick (`kdk_step`) routine claims three exact discretisation identities:
-1. **Conservative force:** $\mathbf{a}(\mathbf{r}) = -\nabla \Phi(\mathbf{r})$ for Plummer-softened gravity.
-2. **Symplectic phase-space map:** $M^T J M = J$ to round-off, where $M = \partial(\mathbf{r}_1, \mathbf{v}_1)/\partial(\mathbf{r}_0, \mathbf{v}_0)$ is differentiated directly through `kdk_step` by AD.
-3. **Angular momentum:** $\mathbf{r}_1 \times \mathbf{v}_1 = \mathbf{r}_0 \times \mathbf{v}_0$ to round-off (central force).
-
-Under `planted_bug`, the closing kick evaluates gravity at the predicted position $\mathbf{r}_0 + \Delta t\,\mathbf{v}_0$ instead of $\mathbf{r}_1$ (the $\tfrac{1}{2}\Delta t^2\,\mathbf{a}_0$ is missing). The scheme stays second-order accurate, so a convergence test passes (measured order 2.00 for both the clean and the bugged step), whereas `cofactor` shows the broken identities on a single call:
-
-```
-0 finite primal step                                                                         n=     6 max_rel=0.000e+00  at state=0 dt=0.05 | PASS (bar 1e-14)
-(a) conservative force: a(r) = -dPhi/dr (AD)                                                 n=     6 max_rel=1.321e-16  at state=2 dt=0.05 | PASS (bar 1e-14)
-(b) symplectic Jacobian: M^T J M = J (AD 6x6 phase-space map)                                n=     6 max_rel=1.821e+00  at state=1 dt=0.20 | FAIL (bar 1e-14)
-(c) angular momentum conserved: r1 x v1 = r0 x v0                                            n=     6 max_rel=2.146e-01  at state=1 dt=0.20 | FAIL (bar 1e-14)
-===== summary
-  kepler_symplectic/symplectic clean                    PASS
-  kepler_symplectic/symplectic planted_bug              FAIL   (expected: fails on (b) symplectic Jacobian; (c) angular momentum conserved)
-cofactor run kepler_symplectic/symplectic: 2/2 configs as expected
-```
-
-(The rows are those of `planted_bug`; the round-off digits of row (a) depend on the machine.)
-
-Expected summary across both configurations: `clean` **PASS**, `planted_bug` **FAIL** (and `examples/c_cooling/cooling` provides a minimal plain-C Newton Jacobian check).
-
-For your own code: `cofactor init` at the project root, `cofactor new <check>`, edit the four files, `cofactor run <check>`. For C++17/20 Kokkos kernels (`KOKKOS_INLINE_FUNCTION`, `Kokkos::min/max/sqrt`), include [`lib/cofactor_kokkos.h`](lib/cofactor_kokkos.h) in `harness.cc` to differentiate host-side kernels without linking Kokkos.
-
-## Without Enzyme: the Dual backend
-Where no Enzyme plugin is configured (or the compiler is AppleClang), `ad_backend = auto` falls back to forward-mode dual
-numbers ([`lib/cofactor_dual.h`](lib/cofactor_dual.h)): the harness includes the copied code a second time with `double`
-re-typed to `cofactor::Dual`. This is a convenience for laptops and has limits that the Enzyme build does not have:
-- the differentiated code is a re-typed second compile of the copied text, not the binary that is checked in row 0. For
-  every operation the header overloads, the primal value is bitwise that of the double code and the derivative agrees
-  with an independent reference to a few ulp; `tests/test_dual.cc` checks both, operation by operation. Nothing compares
-  the primal of the Dual copy with the double copy at run time;
-- forward mode only: rows that need reverse mode are declared `not_run(...)`, print `NOT RUN` and make the run
-  INCOMPLETE (exit 2), never PASS. A check names these rows in `reverse_rows`; the summary then reports the config as
-  `INCOMPLETE (expected on a forward-only backend ...)` and anything else that is missing or failing as unexpected;
-- code that does not survive the re-typing does not compile: unions with `double` members, `long double`, a cast to
-  `float` (it would drop the derivative), `lgamma`/`tgamma`, and any function the header does not overload. Integer
-  casts such as `(int)(x * n)` for table lookups work;
-- two things compile and are wrong: `memcpy` or pointer casts between `double` arrays and re-typed arrays (a `Dual` is two
-  doubles), and `printf("%g", x)` of a re-typed value. Checks on such code set `dual_ad = no` and need Enzyme.
-
-Results meant for a paper or a pull request should come from the Enzyme build.
-
-## What a run does
-1. **build** (optional recipe): an isolated build copy, e.g. with a test-only hook that dumps raw states from a real run;
-2. **dump** (optional recipe): the run that writes those states;
-3. **extract**: `spec.py` copies functions/blocks verbatim. A missing or duplicated marker, an unbalanced function, or a
-   block that changed since the last run stops here (exit 3) until reviewed (`--accept`);
-4. **harness**: compiled with clang + Enzyme (`-ffp-contract=off`); row 0 shows the harness reproduces the code, then the
-   derivative/identity rows; if Enzyme's reverse mode fails to compile, the forward-only build runs and the report says
-   `REVERSE SKIPPED`; rows the build cannot evaluate are declared with `not_run()` and reported as `NOT RUN`;
-5. **report**: every row with its worst value and where it occurred, PASS/FAIL against `bars.txt`, exclusions counted.
+1. **build** and **dump** (optional recipes): an isolated build of the code with a test-only hook that writes raw
+   states from a real run.
+2. **extract**: `spec.py` copies blocks or functions as text. A block is copied unchanged. For a function you type
+   the signature that replaces the original one. A missing or duplicated block marker, or a copied text that differs
+   from the previous run, stops the run (exit 3) until you rerun with `--accept`.
+3. **harness**: compiled with `-ffp-contract=off`, with Enzyme or with dual numbers. Rows that the build cannot
+   evaluate are declared with `not_run()` and reported as `NOT RUN`.
+4. **report**: every row with its worst value and the input where it occurred, PASS or FAIL against `bars.txt`.
    Exit 0 pass, 1 fail, 2 incomplete, 3 extraction error, 4 setup error.
 
-On clusters, compute steps can be restricted to batch jobs (`require_batch` in the site file); `cofactor submit` writes and
-submits the job, which runs frozen copies of cofactor and of the check.
+On clusters, compute steps can be restricted to batch jobs (`require_batch` in the site file). `cofactor submit` writes
+and submits the job.
 
-## Documentation
-- [docs/USAGE.md](docs/USAGE.md): **how to use it**: first run, setting up a project, writing a check step by step,
-  reading results, checks on states from real runs, configuration reference, troubleshooting
-- [docs/INSTALL.md](docs/INSTALL.md): clang + Enzyme, site configuration, smoke test
-- [docs/WRITING_A_CHECK.md](docs/WRITING_A_CHECK.md): the four files, the rules, kinds of checks, Enzyme tips
-- [docs/HYDRO_CODES.md](docs/HYDRO_CODES.md): using cofactor with large hydro codes (GIZMO, AREPO, ...) and what for
+## Without Enzyme: the dual backend
+
+Where no Enzyme plugin is configured, or the compiler is AppleClang, the harness includes the copied code a second
+time with `double` re-typed to `cofactor::Dual`. Limits:
+
+- forward mode only. A row that needs reverse mode is `NOT RUN`, and the run is then INCOMPLETE (exit 2), never PASS;
+- the differentiated code is a second compile of the copied text. `examples/euler1d` compares its values with the
+  double code bit for bit in row 0; the other examples do not;
+- code with unions or `long double` does not compile after the re-typing, and `memcpy` between a `double` array and a
+  re-typed array compiles and gives wrong values. Such a check sets `dual_ad = no` and needs Enzyme.
 
 ## Examples
-| project | check | shows |
-|---|---|---|
-| `examples/kepler_symplectic` | `symplectic` | softened 2-body KDK integrator: $\mathbf{a} = -\nabla\Phi$, 6x6 symplectic Jacobian $M^T J M = J$, angular momentum conservation, and a planted second-order but non-symplectic kick bug |
-| `examples/c_cooling` | `cooling` | minimal plain-C check: hand `dLambda/dT` and implicit Newton `dR/dT` vs Enzyme |
-| `examples/gizmo` | `kernel` / `gravity_kernel` | real GIZMO SPH & gravity kernels (`mesh/kernel.h`): `dwk`, force/tidal/`dphi_dh`, Poisson consistency across all kernel shapes x dimensions |
-| `examples/gizmo` | `stella_cloud_wind_fb` | Stella molecular-cloud wind/SN coupling (`mechanical_fb_functions.h` + `mechanical_fb_cell_energy.h`): balanced mass-kernel shares, 32-slot metal & Type-Ia conservation, AD energy-rate & cold-ejecta invariance (`clean` PASS, double-dilution `planted_bug` FAIL) |
-| `examples/gizmo` | `mhd_face` | a large code end to end: hook, no-FMA build, dump run, bitwise replay of the MHD face, adjoints, energy bookings, Galilean invariance |
 
-The GIZMO setup is run against a GIZMO source tree: `cofactor run examples/gizmo/kernel -s <gizmo>`.
+Status on the dual backend, Apple clang 17, 2026-12-20, unless stated otherwise.
+
+| example | what it checks | status |
+|---|---|---|
+| `examples/euler1d/claims` | one row for each kind of claim on a 1D Euler solver, eight planted bugs, one forward-only config | 10/10 configs as expected |
+| `examples/kepler_symplectic/symplectic` | softened two-body kick-drift-kick step: force from potential, symplectic Jacobian, angular momentum | clean PASS, planted bug FAIL |
+| `examples/c_cooling/cooling` | hand-coded derivative and Newton Jacobian of a tabulated cooling function | planted bug FAIL; clean INCOMPLETE, because one row needs reverse mode |
+| `examples/gizmo/gravity_kernel` | GIZMO `kernel_gravity`: force, tidal term and dphi/dh against AD of the potential, Poisson, continuity | needs a GIZMO tree (`-s <tree>`); found the bugs below; see the note under the table there |
+| `examples/gizmo/kernel` | GIZMO SPH kernels: `dwk` against AD | needs a GIZMO tree; all 27 configs INCOMPLETE without reverse mode (run of 2026-12-19) |
+| `examples/gizmo/stella_cloud_wind_fb` | feedback deposition kernels of a GIZMO development branch | needs that branch; the harness re-types the calling code; not run for this release |
+| `examples/gizmo/mhd_face` | MHD face flux on states dumped from a run, bitwise replay | needs a cluster, a GIZMO build and Enzyme; not run for this release |
+
+## Documentation
+
+- [docs/USAGE.md](docs/USAGE.md): first run, setting up a project, writing a check, reading results, configuration
+- [docs/INSTALL.md](docs/INSTALL.md): installation, clang and Enzyme, site configuration
+- [docs/WRITING_A_CHECK.md](docs/WRITING_A_CHECK.md): the four files and the rules
+- [docs/HYDRO_CODES.md](docs/HYDRO_CODES.md): use with large hydrodynamics codes
 
 ## Tests
-cofactor's own regression tests (extractor rules, manifest, CLI, check/report library incl. NaN, missing rows, exit codes)
-need no Enzyme: `bash tests/run_tests.sh`. They run on every push (GitHub Actions).
 
-## Status
-Early. Tested with clang/LLVM 18.1.8 and Enzyme `b1d93d0b` on Linux with Slurm. C/C++ code; Fortran via flang untested.
+`bash tests/run_tests.sh` runs cofactor's own regression tests (extractor, manifest, command line, report library).
+They need no Enzyme and passed on 2026-12-20 on the machine named above.
+
+## Status and citation
+
+Version 0.1.0, first public release, see [CHANGELOG.md](CHANGELOG.md). The Enzyme path was last used with clang/LLVM
+18.1.8 and Enzyme `b1d93d0b` on Linux with Slurm; no log of those runs is part of this repository. To cite cofactor,
+use [CITATION.cff](CITATION.cff).
 
 ## License
-BSD 3-Clause, see [LICENSE](LICENSE). Enzyme and LLVM are separate projects under their own licenses; cofactor only loads the Enzyme plugin.
+
+BSD 3-Clause, see [LICENSE](LICENSE). Enzyme and LLVM are separate projects under their own licenses. cofactor only
+loads the Enzyme plugin.

@@ -1,0 +1,16 @@
+# Bars for examples/euler1d, written before the first run and not changed since.
+# Row 0 is an exact comparison (0 = bitwise equal). Every other row is an identity that holds to round-off in double
+# precision, so the bar is 1e-12: about four digits above the unit round-off, far below any real error.
+0 0 AD copy returns the same values as the double code
+1e-12 (1a) hand flux Jacobian = AD of euler_flux, entry by entry
+1e-12 (1b) hand (dU/dW) dW = AD of prim_to_cons
+1e-12 (2a) pair flux antisymmetric: F(i,j,n) = -F(j,i,-n)
+1e-12 (2b) step conserves mass, momentum, energy
+1e-12 (3) consistency: F(U,U,n) = n (f(U) - w U)
+1e-12 (4) Galilean invariance: d(step seen from a boosted frame)/dV = 0
+1e-12 (5) booked thermal energy change = (d e_th/dU) . dU
+1e-12 (6) hand Newton Jacobian dR/de = AD of the residual
+1e-12 (7a) adjoint identity: <D q, g> = <q, D^T g>
+1e-12 (7b) hand adjoint = transpose of the AD Jacobian of D
+# only in configs whose name contains the token "reverse": this row needs reverse-mode AD
+1e-12 @reverse (7c) hand adjoint = reverse-mode gradient of <g, D q>

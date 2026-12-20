@@ -41,6 +41,34 @@ Every point is one row of a report: 110 rows of the example above and 93 rows of
 kernels, before and after the fixes listed under "Bugs found in production code". Rows that are exactly zero are drawn
 at 1e-17. The data are in `docs/figures/rows.tsv`, the script is `docs/figures/make_rows_figure.py`.
 
+## Bugs found in production code
+
+All four are in the softened-gravity and SPH kernels of [GIZMO](https://github.com/pfhopkins/gizmo)
+(`src/mesh/kernel.h`) and were found by the shipped check `examples/gizmo/gravity_kernel`. The values in the table were
+reproduced on 2026-12-20 with the dual backend on `kernel.h` of the public commit `ee64090f3`, the last one before
+the fixes.
+
+| bug | row that caught it | value (bar 1e-12) | reference | state |
+|---|---|---|---|---|
+| Wendland C6 kernel: softened potential four times too large, so the kernel radius was four times the requested softening | (g1) force = (1/u) dphi/du; (g5) potential at the kernel edge | 0.75; 3.0 | [issue 178](https://github.com/pfhopkins/gizmo/issues/178) | confirmed and fixed by the maintainer, [`7cbf4f99d`](https://github.com/pfhopkins/gizmo/commit/7cbf4f99dd8d5af6a2bf4b5e6bc1b0cc3753d553) |
+| Kernels 4 and 5: the SPH kernel bodies were swapped against the gravity kernels | (g4) Poisson equation of force and SPH kernel | 0.24; 0.32 | [issue 179](https://github.com/pfhopkins/gizmo/issues/179), item 1 | confirmed and fixed, [`97ae895d0`](https://github.com/pfhopkins/gizmo/commit/97ae895d0d7e01ca9dd01382ce92c7e2f7e0df6d) |
+| Cubic spline gravity: decimal constants truncated to 12 digits | (g1) force = (1/u) dphi/du; (g5) values at the kernel edge | 3.0e-12; 1.0e-12 | [issue 179](https://github.com/pfhopkins/gizmo/issues/179), item 2 | confirmed and fixed, [`2f0a3e160`](https://github.com/pfhopkins/gizmo/commit/2f0a3e160216f9f38f29342452a42c31f5e04adf) |
+| Kernel 8: wrong constant in the outer branch of the tidal term | (g2) tidal term = -(1/u) d(force)/du; (g5); (g6) continuity at the joint | 4.8; 4.8; 1.5 | [pull request 285](https://github.com/pfhopkins/gizmo/pull/285) | open on 2026-12-20 |
+
+Notes that belong to this table:
+
+- The third entry is physically negligible, as the report itself says. It is listed because it is an error of 3e-12,
+  which a finite-difference check cannot resolve.
+- The first, second and fourth are errors of order one. A finite-difference check of a few lines finds them as well.
+  What the tool contributed is that the check existed for all nine kernels.
+- The kernel 8 bug was found by running the shipped example unchanged. Until then the example listed kernel 8 as
+  expected to pass.
+- After the fixes, 8 of the 93 rows are still above the bar of 1e-12, at 3e-12 to 7e-10, all close to the kernel
+  edge u = 1 (row (g3) for six kernels, rows (g1) and (g2) for kernel 9). No bug is claimed for them. Whether the bar is
+  too tight for these rows has not been settled on this branch.
+- Two other shipped GIZMO checks (`stella_cloud_wind_fb`, `mhd_face`) are not listed. There is no public record that
+  they found a bug.
+
 ## What it cannot do
 
 - It checks the code against itself. If the flux and its hand-coded Jacobian are both derived from the same wrong

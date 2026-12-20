@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling>=1.18"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cofactor"
+dynamic = ["version"]
+description = "Checks hand-written derivatives and identities in numerical C/C++ code against automatic differentiation"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "BSD-3-Clause" }
+authors = [{ name = "Ulrich Steinwandel" }]
+keywords = ["automatic differentiation", "numerical methods", "verification", "testing", "hydrodynamics", "Enzyme"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: BSD License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: C++",
+    "Topic :: Scientific/Engineering :: Physics",
+    "Topic :: Software Development :: Testing",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Ulli1991/cofactor"
+Issues = "https://github.com/Ulli1991/cofactor/issues"
+
+[project.scripts]
+cofactor = "cofactor.__main__:main"
+
+[tool.hatch.version]
+path = "src/cofactor/__init__.py"
+
+# The wheel holds the package src/cofactor plus the repository directories the driver reads, placed below the package
+# in the layout of a checkout (cofactor/lib, cofactor/templates, ...). lib/cofactor_cli.py locates everything relative
+# to its own file, so it runs unchanged from a checkout (bin/cofactor) and from an installation.
+[tool.hatch.build.targets.wheel]
+packages = ["src/cofactor"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"lib" = "cofactor/lib"
+"templates" = "cofactor/templates"
+"examples" = "cofactor/examples"
+"adapters" = "cofactor/adapters"
+"tools" = "cofactor/tools"
+"site.example.ini" = "cofactor/site.example.ini"
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/lib", "/templates", "/examples", "/adapters", "/tools", "/tests", "/docs", "/bin",
+           "/site.example.ini", "/README.md", "/LICENSE", "/CHANGELOG.md", "/CITATION.cff"]

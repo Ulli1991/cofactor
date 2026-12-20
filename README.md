@@ -112,8 +112,8 @@ pip installs the Python driver, the C++ headers, the check templates and the exa
 and it does not install Enzyme. You need:
 
 - Python 3.8 or newer (tested: 3.9 from a checkout, 3.14 installed), and `bash`;
-- a C++ compiler with C++17 support on the PATH, `clang++` or `g++`. The driver calls `clang++` if it exists and
-  `g++` otherwise. This is enough for forward-mode checks: without Enzyme, cofactor differentiates with dual numbers
+- a C++ compiler with C++17 support on the PATH, `clang++` or `g++`. Without a site file the driver calls `clang++`
+  if it exists and `g++` otherwise. The shipped examples compile as C++14; `lib/cofactor_kokkos.h` needs C++17. This is enough for forward-mode checks: without Enzyme, cofactor differentiates with dual numbers
   (`lib/cofactor_dual.h`). Tested for this release: Apple clang 17 on an Intel Mac;
 - for reverse-mode rows and for code that does not survive the re-typing to dual numbers: clang with the
   [Enzyme](https://enzyme.mit.edu) plugin of the same LLVM version, see [docs/INSTALL.md](docs/INSTALL.md). No

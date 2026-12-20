@@ -11,8 +11,9 @@ cofactor run examples/euler1d/claims        # the check: clean code and every pl
 bash examples/euler1d/run_all.sh            # from a checkout: the check and the three measurements below
 ```
 
-The check took 25 to 45 s in three runs and `run_all.sh` 60 to 110 s, depending on the load of the machine. Nearly all
-of it is compile time: ten configs at about 3 s each, and ten small programs for the measurements.
+The check took 25 s and 45 s in two timed runs, the measurements alone 35 s, and `run_all.sh` 110 s in one run on
+the busy machine. Nearly all of it is compile time: ten configs at about 3 s each, and ten small programs for the
+measurements.
 
 All numbers on this page were measured on 2026-12-20 on one laptop (Intel Core i9-9980HK, Apple clang 17, `-O2
 -ffp-contract=off`) with the dual-number backend. Nothing here was run with Enzyme.

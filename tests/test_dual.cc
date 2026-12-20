@@ -458,6 +458,43 @@ static void test_edges()
 }
 
 /* ------------------------------------------------------------------ construction and casts */
+// Comparisons look at the value only, in all three overload forms, whatever the derivatives are; guards that test the
+// activity of an operand; the dense Jacobian helper. (Found by the mutation pass of 2026-12-20: these lines of the
+// header could be changed without any test noticing.)
+static void test_comparisons_guards_jacobian()
+{
+    const double vals[4] = {-1.0, 0.0, 1.0, 2.0}, ders[3] = {-9.0, 0.0, 9.0};
+    for(double av : vals) for(double bv : vals) for(double ad : ders) for(double bd : ders)
+    {
+        Dual a(av, ad), b(bv, bd);
+        EXPECT((a == b) == (av == bv)); EXPECT((a != b) == (av != bv)); EXPECT((a < b) == (av < bv));
+        EXPECT((a <= b) == (av <= bv)); EXPECT((a > b) == (av > bv));   EXPECT((a >= b) == (av >= bv));
+        EXPECT((a == bv) == (av == bv)); EXPECT((a != bv) == (av != bv)); EXPECT((a < bv) == (av < bv));
+        EXPECT((a <= bv) == (av <= bv)); EXPECT((a > bv) == (av > bv));   EXPECT((a >= bv) == (av >= bv));
+        EXPECT((av == b) == (av == bv)); EXPECT((av != b) == (av != bv)); EXPECT((av < b) == (av < bv));
+        EXPECT((av <= b) == (av <= bv)); EXPECT((av > b) == (av > bv));   EXPECT((av >= b) == (av >= bv));
+    }
+    /* an operand is inactive when its derivative is 0, not when its value is 0 */
+    EXPECT((Dual(1.0, 0.0) / Dual(0.0, 1.0)).d != 0.0);
+    EXPECT(atan2(Dual(0.0, 1.0), Dual(2.0, 0.0)).d == 0.5);
+    EXPECT(atan2(Dual(2.0, 0.0), Dual(0.0, 1.0)).d == -0.5);
+    EXPECT(pow(Dual(1e-200, 0.0), Dual(-2.0, 0.0)).d == 0.0);
+    EXPECT(fabs(Dual(0.0, 3.0)).v == 0.0);
+    /* fmin / fmax ignore an argument whose VALUE is NaN; a NaN derivative of the returned argument is returned */
+    EXPECT(std::isnan(fmin(Dual(1.0, QNAN), Dual(2.0, 7.0)).d));
+    EXPECT(std::isnan(fmax(Dual(3.0, QNAN), Dual(2.0, 7.0)).d));
+    /* dual_jacobian: 3 inputs, 2 outputs, every entry different and nonzero */
+    auto fn = [](const Dual *x, Dual *y) { y[0] = x[0] * x[1] + 2.0 * x[2]; y[1] = x[0] - 3.0 * x[1] + x[2] * x[2]; };
+    const double x[3] = {2.0, 5.0, 7.0}, Jref[6] = {5.0, 2.0, 2.0, 1.0, -3.0, 14.0};
+    double J[6] = {-1, -1, -1, -1, -1, -1}, y[2] = {-1, -1}, J2[6] = {-1, -1, -1, -1, -1, -1};
+    cofactor::dual_jacobian(fn, x, 3, y, J, 2);
+    for(int i = 0; i < 6; i++) {EXPECT(J[i] == Jref[i]);}
+    EXPECT(y[0] == 24.0 && y[1] == 36.0);
+    cofactor::dual_jacobian(fn, x, 3, nullptr, J2, 2);   /* the primal output is optional */
+    for(int i = 0; i < 6; i++) {EXPECT(J2[i] == Jref[i]);}
+}
+
+
 static void test_casts()
 {
     EXPECT(std::is_trivially_copyable<Dual>::value);
@@ -573,6 +610,7 @@ int main()
     test_binary();
     test_pow_and_fma();
     test_edges();
+    test_comparisons_guards_jacobian();
     test_casts();
     test_complex();
     test_retyped();

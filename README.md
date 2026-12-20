@@ -119,9 +119,31 @@ and it does not install Enzyme. You need:
   [Enzyme](https://enzyme.mit.edu) plugin of the same LLVM version, see [docs/INSTALL.md](docs/INSTALL.md). No
   Enzyme build was run for this release.
 
-Without installing: `git clone https://github.com/Ulli1991/cofactor && export PATH=$PWD/cofactor/bin:$PATH`.
-A site file is optional on a workstation. On a cluster, copy `site.example.ini` to `~/.config/cofactor/site.ini`
-(create the directory first) and edit it: modules, compiler, Enzyme plugin, batch system.
+## Quick start
+
+From a checkout, with nothing installed (`<cofactor>` is the directory of the clone):
+
+```
+export PATH=<cofactor>/bin:$PATH
+cofactor check-env
+cofactor run examples/kepler_symplectic/symplectic
+cofactor run examples/euler1d/claims
+```
+
+The first run is the smallest example, a softened two-body kick-drift-kick step with one planted bug. It takes a few
+seconds and ends with `2/2 configs as expected`. Its rows (a) to (c) for the planted bug, from `results.txt`:
+
+```
+(a) conservative force: a(r) = -dPhi/dr (AD)                                                 n=     6 max_rel=1.321e-16  at state=2 dt=0.05 | PASS (bar 1e-14)
+(b) symplectic Jacobian: M^T J M = J (AD 6x6 phase-space map)                                n=     6 max_rel=1.821e+00  at state=1 dt=0.20 | FAIL (bar 1e-14)
+(c) angular momentum conserved: r1 x v1 = r0 x v0                                            n=     6 max_rel=2.146e-01  at state=1 dt=0.20 | FAIL (bar 1e-14)
+```
+
+The round-off digits of row (a) depend on the machine. The second run is the example of the table at the top and ends
+with `10/10 configs as expected`.
+
+A site file is optional on a workstation. A cluster with modules, an Enzyme plugin and a batch system is described
+once in a site file, see [docs/INSTALL.md](docs/INSTALL.md); `cofactor submit` then replaces `cofactor run`.
 
 ## A check in your own code
 

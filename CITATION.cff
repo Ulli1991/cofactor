@@ -1,4 +1,4 @@
-# PLACEHOLDER lines must be filled in or deleted before the release. Zenodo reads .zenodo.json, not this file.
+# Zenodo reads .zenodo.json, not this file. Fill in date-released and doi at the first release.
 cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 title: "cofactor: checks of hand-written derivatives and identities in numerical code against automatic differentiation"
@@ -6,9 +6,9 @@ type: software
 authors:
   - family-names: "Steinwandel"
     given-names: "Ulrich"
-    # affiliation: "PLACEHOLDER affiliation"
-    # orcid: "https://orcid.org/PLACEHOLDER-0000-0000-0000"
-    # email: "PLACEHOLDER e-mail"
+    affiliation: "Max Planck Institute for Astrophysics, Garching, Germany"
+    orcid: "https://orcid.org/0000-0001-8867-5026"
+    email: "uli@mpa-garching.mpg.de"
 version: "0.1.0"
 # date-released: PLACEHOLDER, the day of the tag, as YYYY-MM-DD
 # doi: PLACEHOLDER, the Zenodo concept DOI, known after the first release

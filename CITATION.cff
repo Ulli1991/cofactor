@@ -1,4 +1,4 @@
-# Zenodo reads .zenodo.json, not this file. Add the doi once Zenodo has archived the release.
+# Zenodo reads .zenodo.json, not this file. The doi is the concept DOI, the same for every version.
 cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 title: "cofactor: checks of hand-written derivatives and identities in numerical code against automatic differentiation"
@@ -11,7 +11,7 @@ authors:
     email: "uli@mpa-garching.mpg.de"
 version: "0.1.0"
 date-released: "2026-12-21"
-# doi: PLACEHOLDER, the Zenodo concept DOI, known after the first release
+doi: "10.5281/zenodo.25493424"
 license: BSD-3-Clause
 repository-code: "https://github.com/Ulli1991/cofactor"
 keywords:

@@ -1,5 +1,7 @@
 # cofactor
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25493424.svg)](https://doi.org/10.5281/zenodo.25493424)
+
 cofactor runs pieces of a numerical C/C++ code on chosen inputs and compares what the code claims about itself with
 automatic differentiation (AD) of the same code: a hand-coded Jacobian against the derivative of the function it
 belongs to, a pair flux against its mirror image, a booked energy change against the gradient of the energy function.
